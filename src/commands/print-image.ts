@@ -23,6 +23,12 @@ const escapeHtml = (value: string): string =>
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 
+const stamp = (): string => {
+  const now = new Date();
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+};
+
 export interface PrintImageOptions {
   file: string;
   output?: string[];
@@ -33,6 +39,12 @@ export interface PrintImageOptions {
 export class PrintImageCommand {
   async execute(options: PrintImageOptions): Promise<void> {
     const file = resolve(options.file);
+    const outputs = options.output?.length ? options.output : ["bt"];
+    for (const format of outputs) {
+      if (format !== "bt" && format !== "html") {
+        throw new Error(`Unknown output format "${format}". Use bt or html.`);
+      }
+    }
     if (!existsSync(file)) {
       throw new Error(`File not found: ${file}`);
     }
@@ -62,7 +74,6 @@ export class PrintImageCommand {
 </body>
 </html>`;
 
-    const outputs = options.output?.length ? options.output : ["bt"];
     for (const format of outputs) {
       switch (format) {
         case "bt": {
@@ -81,7 +92,7 @@ export class PrintImageCommand {
             ? resolve(options.out)
             : join(homedir(), ".token-receipts", "print-image");
           mkdirSync(dir, { recursive: true });
-          const out = join(dir, "print-image.html");
+          const out = join(dir, `print-image-${stamp()}.html`);
           writeFileSync(out, html, "utf-8");
           console.log(chalk.green(`  HTML: ${out}`));
           if (options.open && process.platform === "darwin") {
@@ -89,8 +100,6 @@ export class PrintImageCommand {
           }
           break;
         }
-        default:
-          throw new Error(`Unknown output format "${format}". Use bt or html.`);
       }
     }
 

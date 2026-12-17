@@ -14,7 +14,6 @@ export type MagpieSpan = "today" | "7d" | "30d";
 
 export interface MagpieModelUsage {
   model: string;
-  provider: string;
   calls: number;
   inputTokens: number;
   outputTokens: number;
@@ -51,10 +50,22 @@ export interface MagpieBill {
   totalCostUsd: number;
   totalCredits: number;
   unpricedCalls: number;
+  failedCalls: number;
   agents: MagpieAgentUsage[];
 }
 
 const MAGPIE_TIMEOUT_MS = 180_000;
+const LOCAL_DATE = new Intl.DateTimeFormat("sv-SE");
+
+/**
+ * `time` mixes local offsets (`+08:00`) and UTC (`Z`), so the calendar day
+ * must be derived from the parsed instant in this machine's zone, never from
+ * the first ten characters of the string.
+ */
+const localDate = (value: string): string | null => {
+  const instant = new Date(value);
+  return Number.isNaN(instant.getTime()) ? null : LOCAL_DATE.format(instant);
+};
 
 const toNumber = (value: string | undefined): number => {
   if (!value) return 0;
@@ -124,10 +135,13 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
     const agents = new Map<string, UsageAccumulator>();
     const modelsByAgent = new Map<string, Map<string, MagpieModelUsage>>();
     let unpricedCalls = 0;
+    let failedCalls = 0;
     let header: string[] | null = null;
     let columnIndex: Record<string, number> = {};
     let from: string | null = null;
     let to: string | null = null;
+    let fromInstant: Date | null = null;
+    let toInstant: Date | null = null;
 
     const child = spawn("magpie", ["usage", span, "--csv"], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -155,7 +169,6 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
     let record = "";
     let quoted = false;
     let invalid = false;
-    const today = new Intl.DateTimeFormat("sv-SE").format(new Date());
     lines.on("line", (line) => {
       if (invalid) return;
       if (record) line = `${record}\n${line}`;
@@ -191,11 +204,23 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         row[name] = cells[index] ?? "";
       }
 
-      const time = row.time || "";
-      if (time) {
-        if (span === "today" && time.slice(0, 10) !== today) return;
-        if (!from || time < from) from = time;
-        if (!to || time > to) to = time;
+      const instant = new Date(row.time || "");
+      if (!Number.isNaN(instant.getTime())) {
+        if (!fromInstant || instant < fromInstant) {
+          fromInstant = instant;
+          from = localDate(row.time);
+        }
+        if (!toInstant || instant > toInstant) {
+          toInstant = instant;
+          to = localDate(row.time);
+        }
+      }
+
+      // Failed attempts (4xx/5xx) never reached the model: keep them out of
+      // the request count and cost, and report them separately.
+      if (row.error === "true" || Number(row.status) >= 400) {
+        failedCalls += 1;
+        return;
       }
 
       if (addRow(totals, row)) unpricedCalls += 1;
@@ -213,7 +238,6 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         modelMap.get(modelName) ??
         ({
           model: modelName,
-          provider: row.provider || "",
           ...emptyAccumulator(),
         } satisfies MagpieModelUsage);
       addRow(model, row);
@@ -258,6 +282,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         totalCostUsd: totals.costUsd,
         totalCredits: totals.credits,
         unpricedCalls,
+        failedCalls,
         agents: agentRows,
       });
     });

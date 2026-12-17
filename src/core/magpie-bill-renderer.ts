@@ -24,6 +24,7 @@ const escapeHtml = (value: string): string =>
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
+    .replace(/'/g, "&#39;")
     .replace(/"/g, "&quot;");
 
 export const formatUsd = (value: number): string =>
@@ -52,8 +53,10 @@ const rangeLabel = (bill: MagpieBill): string => {
   return from === to ? from : `${from} ~ ${to}`;
 };
 
-const truncate = (value: string, max: number): string =>
-  value.length > max ? `${value.slice(0, max - 1)}…` : value;
+const truncate = (value: string, max: number): string => {
+  const points = Array.from(value);
+  return points.length > max ? `${points.slice(0, max - 1).join("")}…` : value;
+};
 
 const statRow = (label: string, value: string): string =>
   `<div class="kv"><span class="k">${escapeHtml(label)}</span><span class="dots"></span><span class="v">${escapeHtml(value)}</span></div>`;
@@ -227,6 +230,7 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
     ${statRow("输入", formatCompact(bill.inputTokens))}
     ${statRow("输出", formatCompact(bill.outputTokens))}
     ${statRow("缓存读取", formatCompact(bill.cacheReadTokens))}
+    ${bill.failedCalls > 0 ? statRow("失败请求", `${formatCount(bill.failedCalls)} 次`) : ""}
     ${bill.unpricedCalls > 0 ? statRow("未计价请求", `${formatCount(bill.unpricedCalls)} 次`) : ""}
 
     <div class="separator"></div>
@@ -261,6 +265,8 @@ export function renderMagpieBillText(bill: MagpieBill): string {
   lines.push(`输入        ${formatCompact(bill.inputTokens)}`);
   lines.push(`输出        ${formatCompact(bill.outputTokens)}`);
   lines.push(`缓存读取    ${formatCompact(bill.cacheReadTokens)}`);
+  if (bill.failedCalls > 0) lines.push(`失败请求    ${formatCount(bill.failedCalls)}`);
+  if (bill.unpricedCalls > 0) lines.push(`未计价      ${formatCount(bill.unpricedCalls)}`);
   lines.push("");
   for (const agent of bill.agents) {
     lines.push(`${displayAgent(agent.agent)}  ${formatUsd(agent.costUsd)}`);

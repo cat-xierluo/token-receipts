@@ -42,6 +42,7 @@ program
   )
   .action(async (options) => {
     const command = new GenerateCommand();
+    closeBluetoothProcess = (options.output as string[] | undefined)?.includes("bt") ?? false;
     await command.execute(options);
   });
 
@@ -57,6 +58,7 @@ program
     const outputs = options.output
       ? options.output.split(",").map((s: string) => s.trim())
       : ["console"];
+    closeBluetoothProcess = outputs.includes("bt");
     await command.execute({ ...options, output: outputs });
   });
 
@@ -72,6 +74,7 @@ program
     const outputs = options.output
       ? options.output.split(",").map((s: string) => s.trim())
       : ["console"];
+    closeBluetoothProcess = outputs.includes("bt");
     await command.execute({ ...options, output: outputs });
   });
 
@@ -146,13 +149,13 @@ if (process.argv.length === 2) {
 
 void program.parseAsync().then(
   () => {
-    if (closeBluetoothProcess) process.stderr.write("", () => process.exit(0));
+    if (closeBluetoothProcess) process.stdout.write("", () => process.exit(0));
   },
   (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     process.exitCode = 1;
     process.stderr.write(`${message}\n`, () => {
-      if (closeBluetoothProcess) process.exit(1);
+      if (closeBluetoothProcess) process.stdout.write("", () => process.exit(1));
     });
   },
 );

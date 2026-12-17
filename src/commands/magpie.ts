@@ -22,6 +22,7 @@ import { readMagpieIcon } from "../utils/magpie-app-icon.js";
 const execFileAsync = promisify(execFile);
 
 const SPANS: MagpieSpan[] = ["today", "7d", "30d"];
+const FORMATS = ["console", "html", "bt"];
 
 export interface MagpieOptions {
   span?: string;
@@ -33,6 +34,12 @@ export interface MagpieOptions {
 export class MagpieCommand {
   async execute(options: MagpieOptions): Promise<void> {
     const span = this.normalizeSpan(options.span);
+    const outputs = options.output?.length ? options.output : ["console"];
+    for (const format of outputs) {
+      if (!FORMATS.includes(format)) {
+        throw new Error(`Unknown output format "${format}". Use ${FORMATS.join(", ")}.`);
+      }
+    }
 
     const spinner = ora(`读取 magpie 用量（${span}）...`).start();
     let bill: MagpieBill;
@@ -46,7 +53,6 @@ export class MagpieCommand {
       `magpie 用量：${bill.totalCalls.toLocaleString("en-US")} 次请求 · ${formatUsd(bill.totalCostUsd)}`,
     );
 
-    const outputs = options.output?.length ? options.output : ["console"];
     const needsHtml = outputs.some((format) => format === "html" || format === "bt");
     const html = needsHtml ? renderMagpieBillHtml(bill, await readMagpieIcon()) : "";
 
@@ -66,10 +72,6 @@ export class MagpieCommand {
         case "bt":
           await this.printThermal(html);
           break;
-        default:
-          throw new Error(
-            `Unknown output format "${format}". Use html, console or bt.`,
-          );
       }
     }
 
