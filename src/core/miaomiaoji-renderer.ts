@@ -141,6 +141,17 @@ export class MiaoMiaoJiRenderer {
       const receiptEl = await page.$(".receipt");
       if (!receiptEl) throw new Error("No .receipt element found in HTML");
 
+      await page.locator(".receipt img").evaluateAll(async (images) => {
+        for (const image of images) {
+          const candidate = image as { decode?: () => Promise<void>; naturalWidth?: number };
+          if (typeof candidate.decode === "function") {
+            await candidate.decode().catch(() => undefined);
+          }
+          if (!candidate.naturalWidth) {
+            throw new Error("Image failed to load; nothing was printed");
+          }
+        }
+      });
       const screenshotBuf = await receiptEl.screenshot({ type: "png" });
       const base64Png = screenshotBuf.toString("base64");
       await page.close();
@@ -225,7 +236,17 @@ export class MiaoMiaoJiRenderer {
       });
     } finally {
       clearTimeout(timeout);
-      try { await printer.disconnect(); } catch { /* ignore */ }
+      let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          printer.disconnect(),
+          new Promise((resolve) => {
+            disconnectTimer = setTimeout(resolve, 3000);
+          }),
+        ]);
+      } catch { /* ignore */ }
+      clearTimeout(disconnectTimer);
+      try { printer.dispose(); } catch { /* ignore */ }
     }
   }
 

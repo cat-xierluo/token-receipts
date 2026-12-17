@@ -113,16 +113,48 @@ npx token-receipts config --set location="Shanghai, China"
 npx token-receipts config --set timezone="Asia/Shanghai"
 ```
 
+### `magpie`
+
+读取 [magpie](https://usemagpie.ai) 本机 CLI 提供的用量数据，生成独立 HTML 账单和喵喵机热敏小票。此命令需要 `magpie` 在 `PATH` 中，可独立于 Day Card 插件使用。
+
+```bash
+# 今日账单（默认 console）
+npx token-receipts magpie today
+
+# 近 7 天 / 近 30 天
+npx token-receipts magpie 7d
+npx token-receipts magpie 30d
+
+# 生成 HTML（保存到 Downloads 和 ~/.token-receipts/magpie/）
+npx token-receipts magpie today --output html
+
+# 打印到喵喵机
+npx token-receipts magpie today --output bt
+
+# 指定 HTML 输出目录
+npx token-receipts magpie 30d --output html --out ~/Desktop
+```
+
+账单包含 API 总费用、请求数、输入/输出/缓存 token，以及按 agent 和模型的费用明细。数据来自 `magpie usage <span> --csv`，30 天跨度需要几十秒扫描。
+
+### `print-image`
+
+把任意图片（PNG/JPEG/WEBP/GIF）打印到喵喵机，例如 daycard 导出的账单图：
+
+```bash
+npx token-receipts print-image "$HOME/Downloads/magpie 2026-11-18 to 2026-12-17.png" --output bt
+```
+
 ## 喵喵机 BLE 打印
 
 支持通过蓝牙连接 [MXW01](https://github.com/nicepkg/mxw01-thermal-printer) 热敏打印机（喵喵机），直接将收据打印到 384px 宽的热敏纸上。
 
 ### 安装依赖
 
-喵喵机打印依赖两个额外的 npm 包（因为涉及原生蓝牙模块，设为可选依赖，不阻塞安装）：
+首次使用需要安装 Playwright 的 Chromium。蓝牙模块由 npm 作为可选依赖安装。
 
 ```bash
-npm install mxw01-thermal-printer @stoprocent/noble
+npx playwright@1.65.1 install chromium
 ```
 
 macOS 用户如果遇到蓝牙权限问题，需要授予 Node.js 蓝牙访问权限：**系统设置 → 隐私与安全性 → 蓝牙**。
@@ -138,6 +170,9 @@ npx token-receipts generate --session <id> --output bt
 
 # 打印今日汇总
 npx token-receipts daily --output bt
+
+# 打印 magpie 今日 AI 账单
+npx token-receipts magpie today --output bt
 ```
 
 打印前请确保：

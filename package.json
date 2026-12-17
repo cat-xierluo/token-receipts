@@ -59,6 +59,7 @@
     "fs-extra": "^11.3.3",
     "mxw01-thermal-printer": "0.1.0",
     "ora": "^9.1.0",
+    "playwright": "1.65.1",
     "prompts": "^2.4.2",
     "qrcode": "1.5.4",
     "usb": "^2.17.0"

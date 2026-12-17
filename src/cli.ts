@@ -6,8 +6,11 @@ import { DailyCommand } from "./commands/daily.js";
 import { MonthlyCommand } from "./commands/monthly.js";
 import { ConfigCommand } from "./commands/config.js";
 import { SetupCommand } from "./commands/setup.js";
+import { MagpieCommand } from "./commands/magpie.js";
+import { PrintImageCommand } from "./commands/print-image.js";
 
 const program = new Command();
+let closeBluetoothProcess = false;
 
 program
   .name("token-receipts")
@@ -39,6 +42,7 @@ program
   )
   .action(async (options) => {
     const command = new GenerateCommand();
+    closeBluetoothProcess = (options.output as string[] | undefined)?.includes("bt") ?? false;
     await command.execute(options);
   });
 
@@ -54,6 +58,7 @@ program
     const outputs = options.output
       ? options.output.split(",").map((s: string) => s.trim())
       : ["console"];
+    closeBluetoothProcess = outputs.includes("bt");
     await command.execute({ ...options, output: outputs });
   });
 
@@ -69,6 +74,7 @@ program
     const outputs = options.output
       ? options.output.split(",").map((s: string) => s.trim())
       : ["console"];
+    closeBluetoothProcess = outputs.includes("bt");
     await command.execute({ ...options, output: outputs });
   });
 
@@ -94,9 +100,62 @@ program
     await command.execute(options);
   });
 
+// Magpie bill command
+program
+  .command("magpie [span]")
+  .description("Print a magpie usage bill as a thermal receipt (today | 7d | 30d)")
+  .option("-o, --output <formats>", "Output format: html, console, bt (comma-separated)")
+  .option("--out <dir>", "Directory for the HTML file")
+  .option("--open", "Open the HTML receipt in a browser")
+  .action(async (span: string | undefined, options: { output?: string; open?: boolean; out?: string }) => {
+    const command = new MagpieCommand();
+    const outputs = options.output
+      ? options.output.split(",").map((s: string) => s.trim()).filter(Boolean)
+      : ["console"];
+    closeBluetoothProcess = outputs.includes("bt");
+    await command.execute({
+      span,
+      output: outputs,
+      open: options.open,
+      out: options.out,
+    });
+  });
+
+// Print an arbitrary image to the thermal printer
+program
+  .command("print-image <file>")
+  .description("Print a PNG/JPEG image to the MXW01 thermal printer")
+  .option("-o, --output <formats>", "Output format: bt, html (comma-separated)")
+  .option("--out <dir>", "Directory for the HTML file")
+  .option("--open", "Open the HTML in a browser")
+  .action(async (file: string, options: { output?: string; open?: boolean; out?: string }) => {
+    const command = new PrintImageCommand();
+    const outputs = options.output
+      ? options.output.split(",").map((s: string) => s.trim()).filter(Boolean)
+      : ["bt"];
+    closeBluetoothProcess = outputs.length === 0 || outputs.includes("bt");
+    await command.execute({
+      file,
+      output: outputs,
+      open: options.open,
+      out: options.out,
+    });
+  });
+
 // Make generate the default command if no command is specified
 if (process.argv.length === 2) {
   process.argv.push("generate");
 }
 
-program.parse();
+void program.parseAsync().then(
+  () => {
+    if (closeBluetoothProcess) process.stdout.write("", () => process.exit(0));
+  },
+  (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    process.exitCode = 1;
+    process.stderr.write(`${message}\n`, () => {
+      if (closeBluetoothProcess) process.stdout.write("", () => process.exit(1));
+    });
+  },
+);
