@@ -141,6 +141,11 @@ export class MiaoMiaoJiRenderer {
       const receiptEl = await page.$(".receipt");
       if (!receiptEl) throw new Error("No .receipt element found in HTML");
 
+      await page.locator(".receipt img:visible").evaluateAll(
+        (images) => Promise.all(images.map(async (image) => {
+          if ("decode" in image && typeof image.decode === "function") await image.decode();
+        })),
+      );
       const screenshotBuf = await receiptEl.screenshot({ type: "png" });
       const base64Png = screenshotBuf.toString("base64");
       await page.close();
@@ -225,7 +230,13 @@ export class MiaoMiaoJiRenderer {
       });
     } finally {
       clearTimeout(timeout);
-      try { await printer.disconnect(); } catch { /* ignore */ }
+      try {
+        await Promise.race([
+          printer.disconnect(),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ]);
+      } catch { /* ignore */ }
+      try { printer.dispose(); } catch { /* ignore */ }
     }
   }
 
