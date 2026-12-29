@@ -11,6 +11,7 @@ import { LocationDetector } from "../utils/location.js";
 import { getCurrencySymbol } from "../utils/model-pricing.js";
 import { formatCurrency } from "../utils/formatting.js";
 import { getUsdCnyRate } from "../utils/exchange-rate.js";
+import { localDay, isCalendarDay } from "../utils/receipt-date.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -131,18 +132,18 @@ export class DailyCommand {
 
   private resolveDate(input?: string): string {
     if (!input || input === "today") {
-      return new Date().toISOString().slice(0, 10);
+      return localDay(new Date());
     }
     if (input === "yesterday") {
       const d = new Date();
       d.setDate(d.getDate() - 1);
-      return d.toISOString().slice(0, 10);
+      return localDay(d);
     }
-    if (/^\d{4}-\d{2}-\d{2}$/.test(input)) {
+    if (isCalendarDay(input)) {
       return input;
     }
     throw new Error(
-      `Invalid date format "${input}". Use YYYY-MM-DD, "today", or "yesterday".`,
+      `Invalid date "${input}". Use YYYY-MM-DD, "today", or "yesterday".`,
     );
   }
 
