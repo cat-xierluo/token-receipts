@@ -26,13 +26,12 @@ export class CodexParser {
 
     let sessionId = "";
     let model = "gpt-5.5";
-    let firstPrompt = "No prompt available";
+    let firstPrompt: string | undefined;
     let startTime = new Date();
     let endTime = new Date();
     let totalInput = 0;
     let totalCached = 0;
     let totalOutput = 0;
-    let totalReasoning = 0;
     let userMessageCount = 0;
     let assistantMessageCount = 0;
     let hasTokenData = false;
@@ -52,15 +51,13 @@ export class CodexParser {
         model = payload.model as string;
       }
 
-      // First user message
-      if (line.type === "event_msg" && pType === "user_message" && !firstPrompt.startsWith("No prompt")) {
-        // already captured
-      } else if (line.type === "event_msg" && pType === "user_message" && firstPrompt === "No prompt available") {
-        const msg = payload.message as string | undefined;
-        if (msg) firstPrompt = this.truncateText(msg, 100);
+      // Count every user message; retain only the first non-empty prompt.
+      if (line.type === "event_msg" && pType === "user_message") {
         userMessageCount++;
-      } else if (line.type === "event_msg" && pType === "user_message") {
-        userMessageCount++;
+        const msg = payload.message;
+        if (firstPrompt === undefined && typeof msg === "string" && msg.trim()) {
+          firstPrompt = this.truncateText(msg, 100);
+        }
       }
 
       // Assistant messages
@@ -76,7 +73,6 @@ export class CodexParser {
           totalInput = t.input_tokens ?? 0;
           totalCached = t.cached_input_tokens ?? 0;
           totalOutput = t.output_tokens ?? 0;
-          totalReasoning = t.reasoning_output_tokens ?? 0;
           hasTokenData = true;
         }
       }
@@ -90,7 +86,8 @@ export class CodexParser {
 
     // If no token data found, still produce valid output with zeros
     const inputTokens = totalInput - totalCached;
-    const outputTokens = totalOutput + totalReasoning;
+    // Codex reports reasoning_output_tokens as a subset of output_tokens.
+    const outputTokens = totalOutput;
     const cacheReadTokens = totalCached;
     const cacheCreationTokens = 0;
     const totalTokens = totalInput + totalOutput;
@@ -115,7 +112,7 @@ export class CodexParser {
 
     return {
       sessionSlug,
-      firstPrompt,
+      firstPrompt: firstPrompt ?? "No prompt available",
       startTime,
       endTime,
       userMessageCount,
@@ -137,8 +134,8 @@ export class CodexParser {
     return text.substring(0, maxLen).trim() + "...";
   }
 
-  private generateSlug(prompt: string): string {
-    if (!prompt || prompt === "No prompt available") return "untitled-session";
+  private generateSlug(prompt?: string): string {
+    if (!prompt) return "untitled-session";
     let cleaned = prompt.replace(/^\/[^\s]+\s*/, "").trim();
     if (!cleaned) return "untitled-session";
     const firstSentence = cleaned.split(/[。！？.!?\n]/)[0].trim();
