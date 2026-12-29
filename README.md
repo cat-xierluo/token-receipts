@@ -135,7 +135,7 @@ npx token-receipts magpie today --output bt
 npx token-receipts magpie 30d --output html --out ~/Desktop
 ```
 
-账单包含 API 总费用、请求数、输入/输出/缓存 token，以及按 agent 和模型的费用明细。数据来自 `magpie usage <span> --csv`，30 天跨度需要几十秒扫描。
+账单包含 API 总费用、请求数、输入/输出/缓存 token，以及按 agent 和模型的费用明细。数据来自 `magpie usage <span> --csv`，30 天跨度需要几十秒扫描。账单会拒绝无效的 CSV 数值或重复列名，而不是输出不完整或错误的金额；空白费用仍按未计价请求处理。
 
 ### `print-image`
 

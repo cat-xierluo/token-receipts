@@ -67,10 +67,28 @@ const localDate = (value: string): string | null => {
   return Number.isNaN(instant.getTime()) ? null : LOCAL_DATE.format(instant);
 };
 
-const toNumber = (value: string | undefined): number => {
-  if (!value) return 0;
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+// The CLI's numeric cells are decimal numbers, with exponent notation
+// permitted. Missing optional metrics remain zero; malformed present values
+// must not silently become zero or a parsed prefix.
+const toNumber = (value: string | undefined, integer = false): number => {
+  const raw = value?.trim();
+  if (!raw) return 0;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) {
+    throw new Error("Invalid numeric CSV field");
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || (integer && (!Number.isSafeInteger(parsed) || parsed < 0))) {
+    throw new Error("Invalid numeric CSV field");
+  }
+  return parsed;
+};
+
+const checkedSum = (left: number, right: number, integer = false): number => {
+  const sum = left + right;
+  if (!Number.isFinite(sum) || (integer && !Number.isSafeInteger(sum))) {
+    throw new Error("CSV aggregate out of range");
+  }
+  return sum;
 };
 
 interface UsageAccumulator {
@@ -101,15 +119,15 @@ const addRow = (
 ): boolean => {
   const costRaw = row.cost_usd ?? "";
   const unpriced = costRaw.trim() === "";
-  target.calls += 1;
-  target.inputTokens += toNumber(row.input_tokens);
-  target.outputTokens += toNumber(row.output_tokens);
-  target.cacheWriteTokens += toNumber(row.cache_write_tokens);
-  target.cacheReadTokens += toNumber(row.cache_read_tokens);
-  target.reasoningTokens += toNumber(row.reasoning_tokens);
-  target.credits += toNumber(row.credits);
+  target.calls = checkedSum(target.calls, 1, true);
+  target.inputTokens = checkedSum(target.inputTokens, toNumber(row.input_tokens, true), true);
+  target.outputTokens = checkedSum(target.outputTokens, toNumber(row.output_tokens, true), true);
+  target.cacheWriteTokens = checkedSum(target.cacheWriteTokens, toNumber(row.cache_write_tokens, true), true);
+  target.cacheReadTokens = checkedSum(target.cacheReadTokens, toNumber(row.cache_read_tokens, true), true);
+  target.reasoningTokens = checkedSum(target.reasoningTokens, toNumber(row.reasoning_tokens, true), true);
+  target.credits = checkedSum(target.credits, toNumber(row.credits));
   if (!unpriced) {
-    target.costUsd += toNumber(costRaw);
+    target.costUsd = checkedSum(target.costUsd, toNumber(costRaw));
   }
   return unpriced;
 };
@@ -183,10 +201,16 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
       }
       record = "";
 
-      const cells = parseCsvLine(line);
+      let cells: string[];
+      try {
+        cells = parseCsvLine(line);
+      } catch {
+        invalid = true;
+        return;
+      }
       if (!header) {
         header = cells;
-        invalid = !["time", "agent", "model", "cost_usd"].every(
+        invalid = new Set(cells).size !== cells.length || !["time", "agent", "model", "cost_usd"].every(
           (column) => header?.includes(column),
         );
         columnIndex = Object.fromEntries(
@@ -199,7 +223,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         return;
       }
 
-      const row: Record<string, string> = {};
+      const row: Record<string, string> = Object.create(null);
       for (const [name, index] of Object.entries(columnIndex)) {
         row[name] = cells[index] ?? "";
       }
@@ -223,26 +247,31 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         return;
       }
 
-      if (addRow(totals, row)) unpricedCalls += 1;
+      try {
+        if (addRow(totals, row)) unpricedCalls += 1;
 
-      const agentName = row.agent || "unknown";
-      const agent = agents.get(agentName) ?? emptyAccumulator();
-      addRow(agent, row);
-      agents.set(agentName, agent);
+        const agentName = row.agent || "unknown";
+        const agent = agents.get(agentName) ?? emptyAccumulator();
+        addRow(agent, row);
+        agents.set(agentName, agent);
 
-      const modelName =
-        row.served_model || row.model || row.requested_model || "unknown";
-      const modelMap =
-        modelsByAgent.get(agentName) ?? new Map<string, MagpieModelUsage>();
-      const model =
-        modelMap.get(modelName) ??
-        ({
-          model: modelName,
-          ...emptyAccumulator(),
-        } satisfies MagpieModelUsage);
-      addRow(model, row);
-      modelMap.set(modelName, model);
-      modelsByAgent.set(agentName, modelMap);
+        const modelName =
+          row.served_model || row.model || row.requested_model || "unknown";
+        const modelMap =
+          modelsByAgent.get(agentName) ?? new Map<string, MagpieModelUsage>();
+        const model =
+          modelMap.get(modelName) ??
+          ({
+            model: modelName,
+            ...emptyAccumulator(),
+          } satisfies MagpieModelUsage);
+        addRow(model, row);
+        modelMap.set(modelName, model);
+        modelsByAgent.set(agentName, modelMap);
+      } catch {
+        // Never render a partial or fabricated bill when any record is invalid.
+        invalid = true;
+      }
     });
 
     child.on("error", (error) => {
