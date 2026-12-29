@@ -10,6 +10,7 @@ import { ConfigManager } from "../core/config-manager.js";
 import { LocationDetector } from "../utils/location.js";
 import { formatCurrency } from "../utils/formatting.js";
 import { getUsdCnyRate } from "../utils/exchange-rate.js";
+import { localMonth, isCalendarMonth } from "../utils/receipt-date.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -129,19 +130,20 @@ export class MonthlyCommand {
 
   private resolveMonth(input?: string): string {
     if (!input || input === "this-month") {
-      const now = new Date();
-      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      return localMonth(new Date());
     }
     if (input === "last-month") {
       const d = new Date();
+      // Anchor to the first day so March 31 cannot roll back into March.
+      d.setDate(1);
       d.setMonth(d.getMonth() - 1);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      return localMonth(d);
     }
-    if (/^\d{4}-\d{2}$/.test(input)) {
+    if (isCalendarMonth(input)) {
       return input;
     }
     throw new Error(
-      `Invalid month format "${input}". Use YYYY-MM, "this-month", or "last-month".`,
+      `Invalid month "${input}". Use YYYY-MM, "this-month", or "last-month".`,
     );
   }
 
