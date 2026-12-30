@@ -80,6 +80,8 @@ npx token-receipts daily --output bt
 
 自动扫描 Claude Code 和 Codex CLI 的会话，汇总当天所有模型的 token 用量和费用。多币种费用统一换算为 CNY 显示。
 
+会话、日报和月报中的模型未收录在本地定价表时，仍保留其 token 用量，费用标记为 `Unpriced`（未定价），不视为免费。部分模型未定价时，仅展示已定价小计（`PRICED SUBTOTAL`）；完全未定价时不显示零元总额。已明确零价的模型仍显示零价。
+
 ### `monthly`
 
 ```bash

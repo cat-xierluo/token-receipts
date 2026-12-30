@@ -22,6 +22,7 @@ export class TranscriptDataFetcher {
       cacheCreationTokens: m.cacheCreationTokens,
       cacheReadTokens: m.cacheReadTokens,
       cost: m.estimatedCost,
+      costStatus: m.costStatus,
     }));
 
     const sessionData: CcusageSession = {
@@ -32,6 +33,7 @@ export class TranscriptDataFetcher {
       cacheReadTokens: transcriptData.totalCacheReadTokens,
       totalTokens: transcriptData.totalTokens,
       totalCost: transcriptData.totalCost,
+      costStatus: transcriptData.costStatus,
       modelsUsed: transcriptData.modelsUsed,
       modelBreakdowns,
     };

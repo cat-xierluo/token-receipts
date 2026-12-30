@@ -1,3 +1,4 @@
+import { periodPriceLabel } from "../utils/receipt-pricing.js";
 import chalk from "chalk";
 import { exec } from "child_process";
 import { SessionDiscoverer } from "../core/session-discoverer.js";
@@ -8,7 +9,6 @@ import { HtmlRenderer } from "../core/html-renderer.js";
 import { MiaoMiaoJiRenderer } from "../core/miaomiaoji-renderer.js";
 import { ConfigManager } from "../core/config-manager.js";
 import { LocationDetector } from "../utils/location.js";
-import { formatCurrency } from "../utils/formatting.js";
 import { getUsdCnyRate } from "../utils/exchange-rate.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -74,7 +74,7 @@ export class MonthlyCommand {
         console.log("");
         console.log(
           chalk.green(
-            `${summary.sessionCount} sessions, ${formatCurrency(summary.totalCostCNY, "¥")} total`,
+            `${summary.sessionCount} sessions, ${periodPriceLabel(summary)}`,
           ),
         );
       }

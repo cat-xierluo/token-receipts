@@ -1,4 +1,5 @@
 import { basename, dirname } from "node:path";
+import { combinedCostStatus } from "../utils/receipt-pricing.js";
 import { getModelPrice } from "../utils/model-pricing.js";
 import type { ModelUsageSummary } from "../types/transcript.js";
 import type {
@@ -34,6 +35,7 @@ export class DailyAggregator {
           startTime: parsed.startTime,
           endTime: parsed.endTime,
           totalCost: parsed.totalCost,
+          costStatus: parsed.costStatus,
           totalTokens: parsed.totalTokens,
           modelsUsed: parsed.modelsUsed,
         });
@@ -49,6 +51,7 @@ export class DailyAggregator {
             existing.cacheReadTokens += ms.cacheReadTokens;
             existing.totalTokens += ms.totalTokens;
             existing.estimatedCost += ms.estimatedCost;
+            existing.costStatus = combinedCostStatus([existing, ms]);
           } else {
             modelMap.set(ms.modelName, { ...ms });
           }
@@ -62,11 +65,12 @@ export class DailyAggregator {
       (a, b) => b.estimatedCost - a.estimatedCost
     );
 
-    const totalCost = modelSummaries.reduce((s, m) => s + m.estimatedCost, 0);
+    const totalCost = modelSummaries.reduce((s, m) => s + (m.costStatus === "unpriced" ? 0 : m.estimatedCost), 0);
 
     // Convert all costs to CNY for unified total
     let hasUsdModel = false;
     const totalCostCNY = modelSummaries.reduce((s, m) => {
+      if (m.costStatus === "unpriced") return s;
       const pricing = getModelPrice(m.modelName);
       const isUsd = pricing?.currency === "USD";
       if (isUsd) hasUsdModel = true;
@@ -117,6 +121,7 @@ export class DailyAggregator {
       latestEnd,
       modelSummaries,
       totalCost,
+      costStatus: combinedCostStatus(modelSummaries),
       totalTokens,
       totalInputTokens,
       totalOutputTokens,

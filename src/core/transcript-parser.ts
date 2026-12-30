@@ -8,7 +8,10 @@ import type {
 import {
   getDisplayName,
   calculateModelCost,
+  getModelPrice,
 } from "../utils/model-pricing.js";
+
+import { combinedCostStatus } from "../utils/receipt-pricing.js";
 
 export class TranscriptParser {
   /**
@@ -112,6 +115,7 @@ export class TranscriptParser {
         cacheReadTokens: agg.cacheReadTokens,
         totalTokens,
         estimatedCost,
+        costStatus: getModelPrice(modelName) ? undefined : "unpriced",
       });
     }
 
@@ -143,6 +147,7 @@ export class TranscriptParser {
       totalMessages: messages.length,
       modelSummaries,
       totalCost,
+      costStatus: combinedCostStatus(modelSummaries),
       totalTokens,
       totalInputTokens,
       totalOutputTokens,
@@ -199,7 +204,7 @@ export class TranscriptParser {
       return "untitled-session";
     }
 
-    // Remove leading file paths (e.g., /Users/maoking/Desktop/file.html)
+    // Remove leading absolute file paths (e.g., a local document path).
     let cleaned = prompt
       .replace(/^\/[^\s]+\s*/, "")
       .trim();

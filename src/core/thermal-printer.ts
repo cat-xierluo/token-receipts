@@ -8,6 +8,9 @@ import {
   formatDateTime,
 } from "../utils/formatting.js";
 
+import { combinedCostStatus, modelCostLabel, sessionPriceRows } from "../utils/receipt-pricing.js";
+import { getCurrencySymbol } from "../utils/model-pricing.js";
+
 const execAsync = promisify(exec);
 
 const WIDTH = 40; // TM-T88V 80mm paper, Font A minus margin
@@ -238,6 +241,8 @@ export class ThermalPrinterRenderer {
     b.line(formatDateTime(data.transcriptData.endTime, data.config.timezone));
     b.line();
 
+    const incompleteCost = data.sessionData.costStatus ?? combinedCostStatus(data.sessionData.modelBreakdowns ?? []);
+
     // --- Model breakdowns ---
     b.align("left");
     b.drawLine();
@@ -251,7 +256,7 @@ export class ThermalPrinterRenderer {
         b.bold(true);
         b.leftRight(
           this.getModelName(model.modelName),
-          formatCurrency(model.cost),
+          incompleteCost ? modelCostLabel(model.costStatus, model.cost, getCurrencySymbol(model.modelName)).replace("¥", "CNY ") : formatCurrency(model.cost),
         );
         b.bold(false);
         b.drawLine("-");
@@ -276,7 +281,9 @@ export class ThermalPrinterRenderer {
 
     // --- Total ---
     b.bold(true);
-    b.leftRight("TOTAL", formatCurrency(data.sessionData.totalCost));
+    for (const { label, value } of sessionPriceRows(data.sessionData, "$")) {
+      b.leftRight(label, value.replace("¥", "CNY "));
+    }
     b.bold(false);
     b.drawLine();
     b.line();
