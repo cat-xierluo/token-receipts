@@ -18,3 +18,17 @@ export function isCalendarDay(input: string): boolean {
 export function isCalendarMonth(input: string): boolean {
   return /^\d{4}-\d{2}$/.test(input) && isCalendarDay(`${input}-01`);
 }
+
+/** Use one local-clock snapshot for both daily receipt renderers. */
+export function dailyReceiptBounds(targetDay: string, now: Date = new Date()): {
+  dayStart: Date;
+  dayEnd: Date;
+} {
+  const [year, month, day] = targetDay.split("-").map(Number);
+  return {
+    dayStart: new Date(year, month - 1, day),
+    dayEnd: targetDay === localDay(now)
+      ? now
+      : new Date(year, month - 1, day, 23, 59),
+  };
+}
