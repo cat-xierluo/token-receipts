@@ -3,6 +3,7 @@ import type { ParsedTranscript } from "../types/transcript.js";
 import type { ReceiptConfig } from "../types/config.js";
 import type { DailySummaryData } from "../types/daily.js";
 import { getRandomQuote } from "../utils/quotes.js";
+import { dailyReceiptBounds } from "../utils/receipt-date.js";
 import {
   formatCurrency,
   formatNumber,
@@ -277,10 +278,7 @@ export class ReceiptGenerator {
     lines.push("");
     lines.push(this.centerText("DAILY SUMMARY", 35));
 
-    const [y, m, d] = summary.date.split("-").map(Number);
-    const dayStart = new Date(y, m - 1, d);
-    const isToday = summary.date === new Date().toISOString().slice(0, 10);
-    const dayEnd = isToday ? new Date() : new Date(y, m - 1, d, 23, 59);
+    const { dayStart, dayEnd } = dailyReceiptBounds(summary.date);
     const timeEnd = dayEnd.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
 
     lines.push(this.centerText(`${summary.date}  00:00 ~ ${timeEnd}`, 35));

@@ -14,6 +14,7 @@ import {
 } from "../utils/model-pricing.js";
 import type { Provider } from "../utils/model-pricing.js";
 import { getRandomQuote } from "../utils/quotes.js";
+import { dailyReceiptBounds } from "../utils/receipt-date.js";
 
 // Embedded receipt data used by the local PNG export button.
 export interface ReceiptExportData {
@@ -331,10 +332,7 @@ ${JSON.stringify(exportData, null, 2)}
   async generateDailyHtml(data: DailySummaryData): Promise<string> {
     const { summary, location, config } = data;
     const logo = getLogoRenderData("anthropic");
-    const [y, m, d] = summary.date.split("-").map(Number);
-    const dayStart = new Date(y, m - 1, d);
-    const isToday = summary.date === new Date().toISOString().slice(0, 10);
-    const dayEnd = isToday ? new Date() : new Date(y, m - 1, d, 23, 59);
+    const { dayStart, dayEnd } = dailyReceiptBounds(summary.date);
     const durationStr = this.formatDayDuration(dayStart, dayEnd);
     const timeEnd = dayEnd.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
     const dateDisplay = `${summary.date}  00:00 ~ ${timeEnd}`;
