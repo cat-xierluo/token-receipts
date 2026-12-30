@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "fs/promises";
 import { existsSync } from "fs";
 import type { ParsedTranscript, ModelUsageSummary } from "../types/transcript.js";
@@ -9,15 +10,36 @@ interface CodexLine {
   payload?: Record<string, unknown>;
 }
 
+function stableSessionId(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) &&
+    value !== "00000000-0000-0000-0000-000000000000";
+}
+
 export class CodexParser {
   async parseTranscript(filePath: string): Promise<ParsedTranscript> {
+    return this.parseSnapshot(filePath);
+  }
+
+  /** Internal report-only fingerprint. It is not part of the transcript or receipt data. */
+  async parseForAggregation(filePath: string) {
+    let snapshotKey: string | undefined;
+    const transcript = await this.parseSnapshot(filePath, key => { snapshotKey = key; });
+    return { transcript, snapshotKey };
+  }
+
+  private async parseSnapshot(
+    filePath: string,
+    onSnapshot?: (key: string) => void,
+  ): Promise<ParsedTranscript> {
     const expandedPath = filePath.replace(/^~/, process.env.HOME || "");
 
     if (!existsSync(expandedPath)) {
       throw new Error(`Codex transcript file not found: ${filePath}`);
     }
 
-    const content = await readFile(expandedPath, "utf-8");
+    const bytes = await readFile(expandedPath);
+    const content = bytes.toString("utf-8");
     const lines: CodexLine[] = content
       .trim()
       .split("\n")
@@ -36,6 +58,7 @@ export class CodexParser {
     let userMessageCount = 0;
     let assistantMessageCount = 0;
     let hasTokenData = false;
+    let identityAmbiguous = false;
 
     for (const line of lines) {
       const payload = line.payload ?? {};
@@ -43,7 +66,11 @@ export class CodexParser {
 
       // Session meta
       if (line.type === "session_meta") {
-        sessionId = (payload.id as string) ?? "";
+        if (!stableSessionId(payload.id) || (sessionId && sessionId !== payload.id)) {
+          identityAmbiguous = true;
+        } else {
+          sessionId = payload.id;
+        }
         if (line.timestamp) startTime = new Date(line.timestamp);
       }
 
@@ -112,6 +139,11 @@ export class CodexParser {
     };
 
     const sessionSlug = this.generateSlug(firstPrompt);
+    // The digest includes the validated stable identity and every source byte.
+    // Missing/contradictory identity never authorizes suppressing a snapshot.
+    if (onSnapshot && sessionId && !identityAmbiguous) {
+      onSnapshot(createHash("sha256").update(bytes).digest("hex"));
+    }
 
     return {
       sessionSlug,
