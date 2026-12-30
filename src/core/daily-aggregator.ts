@@ -7,7 +7,6 @@ import type {
 } from "../types/daily.js";
 import { TranscriptParser } from "./transcript-parser.js";
 import { CodexParser } from "./codex-parser.js";
-import type { ParsedTranscript } from "../types/transcript.js";
 
 export class DailyAggregator {
   private claudeParser = new TranscriptParser();
@@ -16,15 +15,24 @@ export class DailyAggregator {
   async aggregate(filePaths: string[], targetDate: string, exchangeRate: number = 7.25): Promise<DailySummary> {
     const sessions: DailySessionEntry[] = [];
     const modelMap = new Map<string, ModelUsageSummary>();
+    const seenCodexSnapshots = new Set<string>();
 
     for (const fp of filePaths) {
       try {
         const isCodex = fp.includes("/.codex/sessions/") || fp.includes("/.codex/archived_sessions/");
-        const parser = isCodex ? this.codexParser : this.claudeParser;
-        const parsed: ParsedTranscript = await parser.parseTranscript(fp);
+        const { transcript: parsed, snapshotKey } = isCodex
+          ? await this.codexParser.parseForAggregation(fp)
+          : { transcript: await this.claudeParser.parseTranscript(fp), snapshotKey: undefined };
 
         // Only include sessions that overlap with the target date
         if (!this.overlapsDate(parsed.startTime, parsed.endTime, targetDate)) continue;
+
+        // Dedupe only byte-identical Codex snapshots with a stable session identity.
+        // Different copies of a session are not assumed to describe the same usage.
+        if (snapshotKey) {
+          if (seenCodexSnapshots.has(snapshotKey)) continue;
+          seenCodexSnapshots.add(snapshotKey);
+        }
 
         sessions.push({
           sessionId: basename(fp, ".jsonl"),

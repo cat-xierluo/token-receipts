@@ -186,6 +186,8 @@ npx token-receipts magpie today --output bt
 
 Codex 会话归档后移至 `~/.codex/archived_sessions/`，`daily` 和 `monthly` 命令会自动扫描该目录，已归档的会话也会被纳入汇总。
 
+活动和归档目录中同时存在会话身份明确、文件内容完全相同的副本时，单次日报/月报只计一次。身份不明确或同一身份下内容不同的快照不自动合并；如存在此类记录，汇总仍须人工核对。原文件不会修改。
+
 使用方式：
 - `--session` 直接指定 Codex JSONL 文件路径，自动检测格式
 - `daily` / `monthly` 命令同时扫描 Claude 和 Codex 会话（含归档）并合并汇总
