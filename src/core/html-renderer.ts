@@ -1,7 +1,6 @@
 import type { ReceiptData } from "./receipt-generator.js";
 import type { DailySummaryData } from "../types/daily.js";
 import {
-  formatCurrency,
   formatNumber,
   formatDateTime,
   formatDuration,
@@ -13,6 +12,8 @@ import {
   getCurrencySymbol,
 } from "../utils/model-pricing.js";
 import type { Provider } from "../utils/model-pricing.js";
+import { combinedCostStatus, modelCostLabel, periodPriceRows, sessionPriceRows, sessionPricedSubtotals } from "../utils/receipt-pricing.js";
+import type { CostStatus } from "../types/transcript.js";
 import { getRandomQuote } from "../utils/quotes.js";
 
 // Embedded receipt data used by the local PNG export button.
@@ -22,6 +23,8 @@ export interface ReceiptExportData {
   sessionDate: string;
   timezone?: string;
   totalCost: number;
+  costStatus?: CostStatus;
+  pricedSubtotals?: Record<string, number>;
   totalTokens: number;
   inputTokens: number;
   outputTokens: number;
@@ -34,6 +37,7 @@ export interface ReceiptExportData {
     cacheCreationTokens?: number;
     cacheReadTokens?: number;
     cost: number;
+    costStatus?: CostStatus;
   }>;
   userMessageCount: number;
   assistantMessageCount: number;
@@ -47,12 +51,15 @@ export class HtmlRenderer {
    * Extract browser-safe data for local image export.
    */
   getExportData(data: ReceiptData): ReceiptExportData {
+    const costStatus = data.sessionData.costStatus ?? combinedCostStatus(data.sessionData.modelBreakdowns ?? []);
     return {
       sessionSlug: data.transcriptData.sessionSlug,
       location: data.location,
       sessionDate: data.transcriptData.endTime.toISOString(),
       timezone: data.config.timezone,
       totalCost: data.sessionData.totalCost,
+      costStatus,
+      pricedSubtotals: costStatus ? sessionPricedSubtotals(data.sessionData) : undefined,
       totalTokens: data.sessionData.totalTokens,
       inputTokens: data.sessionData.inputTokens,
       outputTokens: data.sessionData.outputTokens,
@@ -65,6 +72,7 @@ export class HtmlRenderer {
         cacheCreationTokens: m.cacheCreationTokens,
         cacheReadTokens: m.cacheReadTokens,
         cost: m.cost,
+        costStatus: m.costStatus,
       })),
       userMessageCount: data.transcriptData.userMessageCount,
       assistantMessageCount: data.transcriptData.assistantMessageCount,
@@ -77,6 +85,7 @@ export class HtmlRenderer {
    */
   async generateHtml(data: ReceiptData, receiptText: string): Promise<string> {
     const exportData = this.getExportData(data);
+    const pricingRows = sessionPriceRows(data.sessionData);
     const mainProvider = this.getMainProvider(data);
     const logo = getLogoRenderData(mainProvider);
     const quote = getRandomQuote();
@@ -117,10 +126,7 @@ ${this.sharedCss()}
       ${this.renderLineItems(data)}
 
       <div class="total-section">
-        <div class="total">
-          <span>TOTAL</span>
-          <span>${formatCurrency(data.sessionData.totalCost, mainProvider ? getCurrencySymbol(data.sessionData.modelBreakdowns?.[0]?.modelName ?? "") : "$")}</span>
-        </div>
+        ${pricingRows.map(({ label, value }) => `<div class="total"><span>${label}</span><span>${value}</span></div>`).join("\n")}
       </div>
 
       <div class="footer">
@@ -193,7 +199,7 @@ ${JSON.stringify(exportData, null, 2)}
     // Log receipt info
     console.log('Claude Receipt Generated!');
     console.log('Session:', '${this.escapeHtml(data.transcriptData.sessionSlug)}');
-    console.log('Cost:', '${formatCurrency(data.sessionData.totalCost, getCurrencySymbol(data.sessionData.modelBreakdowns?.[0]?.modelName ?? ""))}');
+    console.log('Cost:', ${JSON.stringify(pricingRows.map(row => `${row.label}: ${row.value}`).join("; "))});
     console.log('Press ESC to close');
   </script>
 
@@ -251,7 +257,7 @@ ${JSON.stringify(exportData, null, 2)}
         // Model name with its subtotal cost
         html += `<div class="model-header">
           <span class="model-name">${this.escapeHtml(this.getModelName(model.modelName))}</span>
-          <span class="model-cost">${formatCurrency(model.cost, sym)}</span>
+          <span class="model-cost">${modelCostLabel(model.costStatus, model.cost, sym)}</span>
         </div>`;
 
         html += `<div class="line-item">
@@ -380,10 +386,7 @@ ${this.sharedCss()}
       ${this.renderDailyLineItems(summary)}
 
       <div class="total-section">
-        <div class="total">
-          <span>TOTAL</span>
-          <span>${formatCurrency(summary.totalCostCNY, "¥")}</span>
-        </div>
+        ${periodPriceRows(summary).map(({ label, value }) => `<div class="total"><span>${label}</span><span>${value}</span></div>`).join("\n")}
         ${summary.hasUsdModel && summary.exchangeRate ? `<div class="exchange-rate-note">(USD→CNY: ${summary.exchangeRate.toFixed(2)})</div>` : ""}
       </div>
 
@@ -532,10 +535,7 @@ ${this.sharedCss()}
       ${this.renderDailyLineItems(summary)}
 
       <div class="total-section">
-        <div class="total">
-          <span>TOTAL</span>
-          <span>${formatCurrency(summary.totalCostCNY, "¥")}</span>
-        </div>
+        ${periodPriceRows(summary).map(({ label, value }) => `<div class="total"><span>${label}</span><span>${value}</span></div>`).join("\n")}
         ${summary.hasUsdModel && summary.exchangeRate ? `<div class="exchange-rate-note">(USD→CNY: ${summary.exchangeRate.toFixed(2)})</div>` : ""}
       </div>
 
@@ -845,7 +845,7 @@ ${this.sharedCss()}
       const sym = getCurrencySymbol(model.modelName);
       html += `<div class="model-header">
         <span class="model-name">${this.escapeHtml(model.displayName)}</span>
-        <span class="model-cost">${formatCurrency(model.estimatedCost, sym)}</span>
+        <span class="model-cost">${modelCostLabel(model.costStatus, model.estimatedCost, sym)}</span>
       </div>`;
 
       html += `<div class="line-item">

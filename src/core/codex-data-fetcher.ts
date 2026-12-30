@@ -18,6 +18,7 @@ export class CodexDataFetcher {
       cacheCreationTokens: m.cacheCreationTokens,
       cacheReadTokens: m.cacheReadTokens,
       cost: m.estimatedCost,
+      costStatus: m.costStatus,
     }));
 
     const sessionData: CcusageSession = {
@@ -28,6 +29,7 @@ export class CodexDataFetcher {
       cacheReadTokens: transcriptData.totalCacheReadTokens,
       totalTokens: transcriptData.totalTokens,
       totalCost: transcriptData.totalCost,
+      costStatus: transcriptData.costStatus,
       modelsUsed: transcriptData.modelsUsed,
       modelBreakdowns,
     };

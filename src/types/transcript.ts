@@ -48,6 +48,9 @@ export interface TranscriptMessage {
   costUSD?: number | null;
 }
 
+/** Non-priced usage is not a free model. A numeric cost is only the priced portion. */
+export type CostStatus = "unpriced" | "partial";
+
 export interface ModelUsageSummary {
   modelName: string;
   displayName: string;
@@ -58,6 +61,7 @@ export interface ModelUsageSummary {
   cacheReadTokens: number;
   totalTokens: number;
   estimatedCost: number;
+  costStatus?: CostStatus;
 }
 
 export interface ParsedTranscript {
@@ -70,6 +74,7 @@ export interface ParsedTranscript {
   totalMessages: number;
   modelSummaries: ModelUsageSummary[];
   totalCost: number;
+  costStatus?: CostStatus;
   totalTokens: number;
   totalInputTokens: number;
   totalOutputTokens: number;

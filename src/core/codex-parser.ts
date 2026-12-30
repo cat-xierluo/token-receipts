@@ -1,7 +1,7 @@
 import { readFile } from "fs/promises";
 import { existsSync } from "fs";
 import type { ParsedTranscript, ModelUsageSummary } from "../types/transcript.js";
-import { getDisplayName, calculateModelCost } from "../utils/model-pricing.js";
+import { getDisplayName, calculateModelCost, getModelPrice } from "../utils/model-pricing.js";
 
 interface CodexLine {
   timestamp: string;
@@ -109,6 +109,7 @@ export class CodexParser {
       cacheReadTokens,
       totalTokens,
       estimatedCost,
+      costStatus: getModelPrice(model) ? undefined : "unpriced",
     };
 
     const sessionSlug = this.generateSlug(firstPrompt);
@@ -123,6 +124,7 @@ export class CodexParser {
       totalMessages: lines.length,
       modelSummaries: [modelSummary],
       totalCost: estimatedCost,
+      costStatus: modelSummary.costStatus,
       totalTokens,
       totalInputTokens: inputTokens,
       totalOutputTokens: outputTokens,

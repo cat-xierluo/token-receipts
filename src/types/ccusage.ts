@@ -1,3 +1,5 @@
+import type { CostStatus } from "./transcript.js";
+
 // ccusage JSON response types (actual format from ccusage CLI)
 
 export interface ModelBreakdown {
@@ -7,6 +9,7 @@ export interface ModelBreakdown {
   cacheCreationTokens?: number;
   cacheReadTokens?: number;
   cost: number;
+  costStatus?: CostStatus;
 }
 
 export interface CcusageSession {
@@ -17,6 +20,7 @@ export interface CcusageSession {
   cacheReadTokens?: number;
   totalTokens: number;
   totalCost: number;
+  costStatus?: CostStatus;
   lastActivity?: string;
   modelsUsed?: string[];
   modelBreakdowns?: ModelBreakdown[];

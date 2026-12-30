@@ -1,4 +1,4 @@
-import type { ModelUsageSummary } from "./transcript.js";
+import type { CostStatus, ModelUsageSummary } from "./transcript.js";
 import type { ReceiptConfig } from "./config.js";
 
 export interface DailySessionEntry {
@@ -9,6 +9,7 @@ export interface DailySessionEntry {
   startTime: Date;
   endTime: Date;
   totalCost: number;
+  costStatus?: CostStatus;
   totalTokens: number;
   modelsUsed: string[];
 }
@@ -21,6 +22,7 @@ export interface DailySummary {
   latestEnd: Date;
   modelSummaries: ModelUsageSummary[];
   totalCost: number;
+  costStatus?: CostStatus;
   totalTokens: number;
   totalInputTokens: number;
   totalOutputTokens: number;

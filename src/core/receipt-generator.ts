@@ -12,6 +12,8 @@ import {
 import { getHeader, SEPARATOR, LIGHT_SEPARATOR } from "../utils/ascii-art.js";
 import { getDisplayName, getProvider, getCurrencySymbol } from "../utils/model-pricing.js";
 
+import { combinedCostStatus, modelCostLabel, periodPriceRows, sessionPriceRows } from "../utils/receipt-pricing.js";
+
 export interface ReceiptData {
   sessionData: CcusageSession;
   transcriptData: ParsedTranscript;
@@ -51,6 +53,8 @@ export class ReceiptGenerator {
     lines.push(this.padLine("ITEM", "QTY", "PRICE"));
     lines.push(LIGHT_SEPARATOR);
 
+    const incompleteCost = data.sessionData.costStatus ?? combinedCostStatus(data.sessionData.modelBreakdowns ?? []);
+
     // Model breakdown
     if (
       data.sessionData.modelBreakdowns &&
@@ -65,7 +69,7 @@ export class ReceiptGenerator {
           this.padLine(
             "  Input tokens",
             formatNumber(model.inputTokens),
-            this.formatTokenCost(
+            incompleteCost ? "" : this.formatTokenCost(
               model.inputTokens,
               model.cost,
               data.sessionData.totalTokens,
@@ -79,7 +83,7 @@ export class ReceiptGenerator {
           this.padLine(
             "  Output tokens",
             formatNumber(model.outputTokens),
-            this.formatTokenCost(
+            incompleteCost ? "" : this.formatTokenCost(
               model.outputTokens,
               model.cost,
               data.sessionData.totalTokens,
@@ -94,7 +98,7 @@ export class ReceiptGenerator {
             this.padLine(
               "  Cache write",
               formatNumber(model.cacheCreationTokens),
-              this.formatTokenCost(
+              incompleteCost ? "" : this.formatTokenCost(
                 model.cacheCreationTokens,
                 model.cost,
                 data.sessionData.totalTokens,
@@ -109,7 +113,7 @@ export class ReceiptGenerator {
             this.padLine(
               "  Cache read",
               formatNumber(model.cacheReadTokens),
-              this.formatTokenCost(
+              incompleteCost ? "" : this.formatTokenCost(
                 model.cacheReadTokens,
                 model.cost,
                 data.sessionData.totalTokens,
@@ -119,22 +123,21 @@ export class ReceiptGenerator {
           );
         }
 
+        if (incompleteCost) lines.push(this.padLine("", "", modelCostLabel(model.costStatus, model.cost, sym)));
         lines.push("");
       }
     }
 
     // Totals
-    const totalSymbol = getCurrencySymbol(
-      data.sessionData.modelBreakdowns?.[0]?.modelName ?? "",
-    );
     lines.push(SEPARATOR);
-    lines.push(
-      this.padLine("SUBTOTAL", "", formatCurrency(data.sessionData.totalCost, totalSymbol)),
-    );
-    lines.push(LIGHT_SEPARATOR);
-    lines.push(
-      this.padLine("TOTAL", "", formatCurrency(data.sessionData.totalCost, totalSymbol)),
-    );
+    if (!incompleteCost) {
+      const row = sessionPriceRows(data.sessionData)[0];
+      lines.push(this.padLine("SUBTOTAL", "", row.value));
+      lines.push(LIGHT_SEPARATOR);
+    }
+    for (const { label, value } of sessionPriceRows(data.sessionData)) {
+      lines.push(this.padLine(label, "", value));
+    }
     lines.push(SEPARATOR);
     lines.push("");
 
@@ -328,16 +331,16 @@ export class ReceiptGenerator {
       }
 
       lines.push(
-        this.padLine("", "", formatCurrency(model.estimatedCost, sym)),
+        this.padLine("", "", modelCostLabel(model.costStatus, model.estimatedCost, sym)),
       );
       lines.push("");
     }
 
     // Totals — unified CNY
     lines.push(SEPARATOR);
-    lines.push(
-      this.padLine("TOTAL", "", formatCurrency(summary.totalCostCNY, "¥")),
-    );
+    for (const { label, value } of periodPriceRows(summary)) {
+      lines.push(this.padLine(label, "", value));
+    }
     if (summary.hasUsdModel && summary.exchangeRate) {
       lines.push(
         this.centerText(`(USD→CNY: ${summary.exchangeRate.toFixed(2)})`, 35),
@@ -420,16 +423,16 @@ export class ReceiptGenerator {
       }
 
       lines.push(
-        this.padLine("", "", formatCurrency(model.estimatedCost, sym)),
+        this.padLine("", "", modelCostLabel(model.costStatus, model.estimatedCost, sym)),
       );
       lines.push("");
     }
 
     // Totals — unified CNY
     lines.push(SEPARATOR);
-    lines.push(
-      this.padLine("TOTAL", "", formatCurrency(summary.totalCostCNY, "¥")),
-    );
+    for (const { label, value } of periodPriceRows(summary)) {
+      lines.push(this.padLine(label, "", value));
+    }
     if (summary.hasUsdModel && summary.exchangeRate) {
       lines.push(
         this.centerText(`(USD→CNY: ${summary.exchangeRate.toFixed(2)})`, 35),
