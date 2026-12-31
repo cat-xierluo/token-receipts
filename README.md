@@ -193,7 +193,7 @@ Codex 会话归档后移至 `~/.codex/archived_sessions/`，`daily` 和 `monthly
 ## 工作原理
 
 1. 退出 Claude Code 时 SessionEnd hook 触发
-2. 直接从 transcript JSONL 读取 token 用量和模型信息，按模型聚合计算费用
+2. 直接从 transcript JSONL 读取 token 用量和模型信息，按模型聚合计算费用。Claude 同一文件中具有相同消息 ID、请求 ID、模型和用量的多条内容记录在估算中仅计入一次（见[官方用量跟踪说明](https://code.claude.com/docs/en/agent-sdk/cost-tracking#track-per-step-usage)）。缺失身份、不同用量快照、跨文件重复及最终输出用量仍需另行核验，收据是本地估算而非供应商结算。
 3. 生成带供应商 logo、token 明细、双币种（USD/CNY）的收据
 4. HTML 自动保存到桌面 + `~/.token-receipts/projects/`，浏览器自动打开
 

@@ -57,6 +57,11 @@ export class TranscriptParser {
       }
     >();
 
+    // An API response can be represented by multiple assistant content blocks.
+    // Count an identical usage vector only once when both response and request
+    // identity agree. Do not infer a final total from unequal usage snapshots.
+    // https://code.claude.com/docs/en/agent-sdk/cost-tracking#track-per-step-usage
+    const seenUsage = new Set<string>();
     for (const msg of assistantMessages) {
       const model = msg.message?.model;
       const usage = msg.message?.usage;
@@ -64,6 +69,24 @@ export class TranscriptParser {
       // Skip synthetic messages or messages without model/usage
       if (!model || model === "<synthetic>" || !usage) {
         continue;
+      }
+
+      const messageId = msg.message?.id;
+      const requestId = msg.requestId;
+      const vector = [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_creation_input_tokens === undefined ? 0 : usage.cache_creation_input_tokens,
+        usage.cache_read_input_tokens === undefined ? 0 : usage.cache_read_input_tokens,
+      ];
+      if (
+        typeof messageId === "string" && messageId.trim() !== "" &&
+        typeof requestId === "string" && requestId.trim() !== "" &&
+        vector.every((value) => Number.isSafeInteger(value) && value >= 0)
+      ) {
+        const key = JSON.stringify([messageId, requestId, model, vector]);
+        if (seenUsage.has(key)) continue;
+        seenUsage.add(key);
       }
 
       const existing = modelAgg.get(model) ?? {
@@ -199,7 +222,7 @@ export class TranscriptParser {
       return "untitled-session";
     }
 
-    // Remove leading file paths (e.g., /Users/maoking/Desktop/file.html)
+    // Remove leading file paths (e.g., $HOME/Desktop/file.html)
     let cleaned = prompt
       .replace(/^\/[^\s]+\s*/, "")
       .trim();

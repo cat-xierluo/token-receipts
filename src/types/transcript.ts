@@ -44,6 +44,7 @@ export interface TranscriptMessage {
   gitBranch?: string;
   timestamp: string;
   uuid?: string;
+  requestId?: string;
   usage?: UsageData | null;
   costUSD?: number | null;
 }
