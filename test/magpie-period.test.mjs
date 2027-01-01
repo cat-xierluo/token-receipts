@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { realpath, mkdtemp, readdir, rm } from "node:fs/promises";
+import { realpath, mkdtemp, readdir, rm, readFile, writeFile, symlink, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMagpiePeriod, parseMagpiePort, parseMagpieSummary } from "../dist/core/magpie-period.js";
+import { renderMagpiePeriodHtml } from "../dist/core/magpie-period-html.js";
 
 const bin = fileURLToPath(new URL("../bin/token-receipts.js", import.meta.url));
 
@@ -47,7 +48,7 @@ function json(res, value, status = 200) {
 function queriedRange(req) {
   return new URL(req.url, "http://127.0.0.1").searchParams.get("period");
 }
-async function run(f, args, code = 0) {
+async function run(f, args, code = 0, expectOutput = true) {
   const result = await new Promise(resolve => {
     execFile(process.execPath, [bin, ...args], {
       env: { ...process.env, HOME: f.home, USERPROFILE: f.home, NO_COLOR: "1" },
@@ -60,7 +61,8 @@ async function run(f, args, code = 0) {
     assert.ok(result.stderr);
   } else {
     assert.equal(result.stderr, "");
-    assert.ok(result.stdout);
+    if (expectOutput) assert.ok(result.stdout);
+    else assert.equal(result.stdout, "");
   }
   assert.deepEqual(await readdir(f.home), []);
   assert.doesNotMatch(result.stdout + result.stderr, /fictional account never output|fictional session never output|\/fictional\/private\/log/);
@@ -377,4 +379,123 @@ test("group unpriced records may exceed final request count; a cost-only discrep
   assert.equal(mismatch.breakdown.models.status, "partial");
   assert.deepEqual(mismatch.breakdown.models.reasons, ["summary-mismatch"]);
   assert.deepEqual(mismatch.partialReasons, ["unpriced-usage", "breakdown-incomplete"]);
+});
+
+test("compiled HTML receipt uses the gateway calendar, source subtotal and known-gap semantics", async t => {
+  const f = await fixture(t, (req, res) => json(res, summary(queriedRange(req), { cost: 0.00023 })));
+  const day = (await run(f, args("2027-01-01", f.port, "html"))).stdout;
+  assert.match(day, /^<!DOCTYPE html>/);
+  assert.match(day, /Magpie 网关用量小票/);
+  assert.match(day, /Gateway-only/);
+  assert.match(day, /2027-01-01 — 2027-01-01（含首尾日期）/);
+  assert.match(day, /2027-01-01T00:00:00\+04:00/);
+  assert.match(day, /REPORTED · 已报告/);
+  assert.match(day, /已计价估算小计/);
+  assert.match(day, /USD 0\.00023/);
+  assert.match(day, /不是实际扣费、发票或订阅费用/);
+  assert.match(day, /不包括 Agent 直接会话日志/);
+  assert.doesNotMatch(day, /class="receipt-section breakdown"/);
+  assert.doesNotMatch(day, /<script|<iframe|<link|<img|window\.print|https?:\/\//i);
+  assert.match(day, /default-src 'none'/);
+  const month = (await run(f, args("2028-02", f.port, "html"))).stdout;
+  assert.match(month, /2028-02-01 — 2028-02-29（含首尾日期）/);
+  assert.match(month, /2028-02-01T00:00:00\+04:00/);
+  assert.deepEqual(f.requests.map(r => r.path), [
+    "/v1/magpie/usage?period=2027-01-01..2027-01-01",
+    "/v1/magpie/usage?period=2028-02-01..2028-02-29",
+  ]);
+});
+
+test("partial HTML and optional breakdown visibly preserve uncertainty and do not disclose private labels", async t => {
+  const f = await fixture(t, (req, res) => {
+    const payload = grouped(queriedRange(req));
+    payload.unread = "/fictional/private/log";
+    payload.unpriced = 7;
+    payload.cache_unknown = 20;
+    payload.cache_unknown_calls = 8;
+    payload.credits = 0;
+    payload.cost = 0;
+    payload.models = undefined;
+    json(res, payload);
+  });
+  const html = (await run(f, breakdownArgs("2027-01", f.port, "html"), 2)).stdout;
+  assert.match(html, /PARTIAL · 部分数据/);
+  assert.match(html, /部分用量日志未读/);
+  assert.match(html, /存在未计价记录/);
+  assert.match(html, /存在未知缓存用量/);
+  assert.match(html, /分组明细不完整/);
+  assert.match(html, /USD 0/);
+  assert.match(html, /未计价记录不是零费用/);
+  assert.match(html, /计划积分（非 USD）/);
+  assert.match(html, /不能相加/);
+  assert.match(html, /agent-one/);
+  assert.match(html, /UNAVAILABLE · 暂不可用/);
+  assert.match(html, /没有可展示的分组；不代表零用量/);
+  assert.doesNotMatch(html, /private-[a-z-]*fixture|direct-only-fixture|request-only-fixture|99999/);
+  assert.equal(f.requests.length, 1);
+
+  // Even the renderer's public typed entry point must escape dynamic labels.
+  const p = parseMagpiePeriod("2027-01");
+  const report = parseMagpieSummary(grouped(p.range), p, true);
+  const group = report.breakdown.models.rows[0];
+  group.model = '<script>fixture_markup</script>';
+  const escaped = renderMagpiePeriodHtml(report);
+  assert.doesNotMatch(escaped, /<script>fixture_markup<\/script>/);
+  assert.match(escaped, /&lt;script&gt;fixture_markup&lt;\/script&gt;/);
+});
+
+test("explicit HTML file output exclusively creates a new file and never overwrites an existing receipt", async t => {
+  const f = await fixture(t, (req, res) => json(res, summary(queriedRange(req))));
+  const outputDir = await mkdtemp(join(tmpdir(), "magpie-period-html-fixture-"));
+  t.after(() => rm(outputDir, { recursive: true, force: true }));
+  const out = join(outputDir, "period.html");
+  const output = [...args("2027-01", f.port, "html"), "--out", out];
+  await run(f, output, 0, false);
+  const saved = await readFile(out, "utf8");
+  assert.match(saved, /Magpie 网关用量小票/);
+  assert.match(saved, /2027-01-01 — 2027-01-31/);
+  if (process.platform !== "win32") assert.equal((await lstat(out)).mode & 0o777, 0o600);
+
+  // An existing ordinary file and symlink must be left byte-identical.
+  await writeFile(out, "preserve this fictional receipt", "utf8");
+  const denied = await run(f, output, 1);
+  assert.match(denied.stderr, /already exists; no file was replaced/);
+  assert.equal(await readFile(out, "utf8"), "preserve this fictional receipt");
+  if (process.platform !== "win32") {
+    const link = join(outputDir, "existing-link.html");
+    await symlink(out, link);
+    await run(f, [...args("2027-01", f.port, "html"), "--out", link], 1);
+    assert.ok((await lstat(link)).isSymbolicLink());
+    assert.equal(await readFile(out, "utf8"), "preserve this fictional receipt");
+  }
+  const missing = join(outputDir, "no-parent", "period.html");
+  await run(f, [...args("2027-01", f.port, "html"), "--out", missing], 1);
+  await assert.rejects(lstat(join(outputDir, "no-parent")), { code: "ENOENT" });
+});
+
+test("invalid output options fail before a gateway request; partial file is labelled and bad response creates no file", async t => {
+  let mode = "partial";
+  const f = await fixture(t, (req, res) => {
+    if (mode === "invalid") return json(res, { period: "30d" });
+    json(res, summary(queriedRange(req), { unpriced: 1, cost: 0 }));
+  });
+  const dir = await mkdtemp(join(tmpdir(), "magpie-period-html-options-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const filename = join(dir, "partial.html");
+  await run(f, [...args("2027-01", f.port, "json"), "--out", filename], 1);
+  await run(f, [...args("2027-01", f.port, "html"), "--out", join(dir, "invalid.txt")], 1);
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(await readdir(dir), []);
+
+  await run(f, [...args("2027-01", f.port, "html"), "--out", filename], 2, false);
+  const html = await readFile(filename, "utf8");
+  assert.match(html, /PARTIAL · 部分数据/);
+  assert.match(html, /存在未计价记录/);
+  assert.match(html, /USD 0/);
+  mode = "invalid";
+  const bad = join(dir, "bad.html");
+  await run(f, [...args("2027-01", f.port, "html"), "--out", bad], 1);
+  await assert.rejects(lstat(bad), { code: "ENOENT" });
+  assert.deepEqual(await readdir(dir), ["partial.html"]);
+  assert.equal(f.requests.length, 2);
 });

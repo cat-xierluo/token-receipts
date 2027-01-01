@@ -7,6 +7,7 @@ token-receipts magpie-period 2027-01-01
 token-receipts magpie-period 2026-12 --output json
 token-receipts magpie-period 2027-01 --port 3425
 token-receipts magpie-period 2027-01 --breakdown --output json
+token-receipts magpie-period 2027-01 --output html --out magpie-2027-01.html
 ```
 
 This command performs one documented read of the local Magpie gateway:
@@ -52,12 +53,24 @@ partial or unavailable, not empty usage. At most 100 rows per section
 are shown, and over 1,000 source groups are refused for that section.
 No extra request, transcript lookup, or per-agent recalculation occurs.
 
+Opt-in `--output html` renders a standalone receipt using the same validated
+gateway report. It preserves the reported start and offset, visible known
+gaps, priced estimates and separate plan credits; optional breakdowns retain
+their own status. The HTML contains no script, remote resources, session or
+account details. Without `--out`, HTML goes to stdout (as JSON and console
+normally do). With `--out <file>`, the command creates only that explicitly
+named new `.html` file, refuses an existing destination, does not create
+parent directories, and does not automatically open or print it. A partial
+report is still clearly labelled and exits 2. A file write failure exits 1;
+a newly created file may be incomplete. No actual thermal rendering or
+printer compatibility is assumed.
+
 Output is limited to whitelisted summary fields. Logs, account names,
 session information, keys and provider URLs are not output or stored.
 The command reads only HTTP on IPv4 loopback, port 3425 or the explicitly
 supplied numeric port. It follows no redirects, reads no config or tokens,
 and performs no fallback, external API call, transcript scan, printing or
-file write. The response must be JSON and is capped at 32 MiB with a
+implicit file write. The response must be JSON and is capped at 32 MiB with a
 90-second deadline; a large or unsupported response fails without a bill.
 Existing `magpie`, `daily`, and `monthly` commands are unchanged.
 
@@ -68,8 +81,9 @@ Exit codes:
 - **2** — partial report: unread usage log, unpriced records or unknown
   cache counts, or a requested incomplete breakdown. Known priced subtotals
   are not a complete cost.
-- **1** — bad period/port/output, unavailable endpoint, malformed summary
-  or transport failure. No report is printed.
+- **1** — bad period/port/output, unavailable endpoint, malformed summary,
+  transport failure or explicit HTML file write failure. No successful report
+  is emitted.
 
 Contract: [Magpie usage API and range semantics](https://github.com/yetone/magpie/blob/6a1d4acd11827a41a86d3bad23ba49f386cb63e2/docs/reference.md#L4192-L4243),
 [range calculation](https://github.com/yetone/magpie/blob/6a1d4acd11827a41a86d3bad23ba49f386cb63e2/internal/usage/period_range.go),

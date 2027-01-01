@@ -127,9 +127,10 @@ program
   .command("magpie-period <period>")
   .description("Read a local Magpie gateway summary for YYYY-MM-DD or YYYY-MM")
   .option("--port <port>", "Local Magpie gateway port", "3425")
-  .option("-o, --output <format>", "Output format: console or json", "console")
+  .option("-o, --output <format>", "Output format: console, json or html", "console")
+  .option("--out <file>", "Save HTML to a new .html file (never overwrite)")
   .option("--breakdown", "Include gateway usage by agent and provider/model")
-  .action(async (period: string, options: { port: string; output: string; breakdown?: boolean }) => {
+  .action(async (period: string, options: { port: string; output: string; breakdown?: boolean; out?: string }) => {
     await new MagpiePeriodCommand().execute(period, options);
   });
 
