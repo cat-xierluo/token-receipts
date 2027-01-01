@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, rm, readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -12,32 +12,44 @@ const head = "time,agent,model,cost_usd,input_tokens,output_tokens,status,error"
 const row = (cost, input = "10", output = "20", status = "200", error = "false") =>
   `2026-01-01T00:00:00Z,synthetic-agent,synthetic-model,${cost},${input},${output},${status},${error}`;
 
-async function run(t, csv) {
+async function run(t, csv, { format = "console", exit = 0 } = {}) {
   const home = await mkdtemp(join(tmpdir(), "bill-fixture-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const bin = join(home, "bin");
   await mkdir(bin);
-  await writeFile(join(bin, "magpie"), '#!/bin/sh\n[ "$1 $2 $3" = "usage 7d --csv" ] || exit 2\n/bin/cat "$SYNTHETIC_CSV"\n', { mode: 0o700 });
+  await writeFile(join(bin, "magpie"), '#!/bin/sh\n[ "$1 $2 $3" = "usage 7d --csv" ] || exit 2\n/bin/cat "$SYNTHETIC_CSV" || exit 1\nexit "$SYNTHETIC_EXIT_CODE"\n', { mode: 0o700 });
   const input = join(home, "fixture.csv");
   await writeFile(input, csv);
-  return spawnSync(process.execPath, ["bin/token-receipts.js", "magpie", "7d", "--output", "console"], {
-    env: { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, SYNTHETIC_CSV: input, FORCE_COLOR: "0", NO_COLOR: "1" },
+  const out = join(home, "out");
+  const result = spawnSync(process.execPath, ["bin/token-receipts.js", "magpie", "7d", "--output", format, "--out", out], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, SYNTHETIC_CSV: input, SYNTHETIC_EXIT_CODE: String(exit), FORCE_COLOR: "0", NO_COLOR: "1" },
     encoding: "utf8", input: "", timeout: 15000,
   });
+  if (format === "html" && result.status === 0) {
+    const names = await readdir(out);
+    assert.equal(names.length, 1);
+    result.html = await readFile(join(out, names[0]), "utf8");
+  }
+  return result;
 }
+
+const receiptText = (result, format) => format === "html"
+  ? result.html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")
+  : result.stdout;
 
 function expectRejected(result) {
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /invalid CSV/);
-  assert.doesNotMatch(result.stdout, /API 总费用/);
+  assert.doesNotMatch(result.stdout, /API 总费用|API 已计价小计/);
 }
 
 test("normal, scientific-notation, unpriced, and failed rows aggregate correctly", async (t) => {
   const result = await run(t, `${head}\n${row("1.25")}\n${row("2.5e-1")}\n${row("")}\n${row("99", "", "", "500", "true")}\n`);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /API 总费用\s+\$1\.50/);
-  assert.match(result.stdout, /请求数\s+3/);
-  assert.match(result.stdout, /未计价\s+1\b/);
+  assert.match(result.stdout, /API 已计价小计\s+\$100\.50/);
+  assert.match(result.stdout, /请求数\s+4/);
+  assert.match(result.stdout, /旧版 CSV/);
+  assert.match(result.stdout, /未计价记录\s+1\b/);
   assert.match(result.stdout, /失败请求\s+1\b/);
 });
 
@@ -61,4 +73,153 @@ test("valid quoted fields, doubled quotes, and embedded newlines preserve the bi
   const result = await run(t, csv);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /API 总费用\s+\$1\.25/);
+});
+
+// Wire column names from the documented Magpie ledger CSV format.
+const currentHeader = "time,agent,requested_model,provider,host,model,served_model,swapped,effort,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,reasoning_tokens,cost_usd,duration_ms,ttft_ms,status,error,session,kind,provider_key_id,provider_key_name,provider_account,route_id,request_id,endpoint,error_message,error_type,source,rejected,session_provider,session_account,session_official_login,caller_key_id,caller_key_name,response_id,upstream,cache_write_5m_tokens,cache_write_1h_tokens,tries,handed_on,tier_asked,tier_sent,tier_served,upstream_stop,credits,sent_model";
+function ledgerRow(overrides = {}) {
+  const fields = {
+    time: "2026-01-01T00:00:00+08:00", agent: "fictional-agent", model: "fictional-model",
+    provider: "fictional-provider", status: "200", error: "false", handed_on: "false",
+    rejected: "false", swapped: "false", session_official_login: "false",
+    input_tokens: "0", output_tokens: "0", cache_write_tokens: "0", cache_read_tokens: "0",
+    cache_write_5m_tokens: "0", cache_write_1h_tokens: "0", reasoning_tokens: "0",
+    duration_ms: "0", ...overrides,
+  };
+  return currentHeader.split(",").map(name => fields[name] ?? "").join(",");
+}
+const ledgerCsv = (...rows) => currentHeader + "\n" + rows.map(ledgerRow).join("\n") + "\n";
+
+test("Magpie outcome rows keep known amounts for attempts, failed and canceled final requests", async t => {
+  const csv = ledgerCsv(
+    {route_id:"1",requested_model:"requested",model:"final",served_model:"served-final",tries:"3",cost_usd:"0.20",input_tokens:"10",output_tokens:"20",cache_write_tokens:"5",cache_write_5m_tokens:"3",cache_write_1h_tokens:"2",cache_read_tokens:"6"},
+    {route_id:"1",model:"first",served_model:"served-first",status:"429",error:"true",handed_on:"true",cost_usd:"0.30",input_tokens:"5",output_tokens:"3",cache_write_tokens:"2",cache_write_5m_tokens:"2",cache_read_tokens:"1"},
+    {route_id:"1",model:"second",status:"429",error:"true",handed_on:"true",input_tokens:"2",output_tokens:"1"},
+    {route_id:"2",model:"failed",status:"502",error:"true",cost_usd:"0.40",input_tokens:"4",output_tokens:"2",provider_key_name:"fictional-key-hidden",provider_account:"fictional-account-hidden",error_message:"fictional-error-hidden"},
+    {route_id:"3",model:"canceled",status:"499",error:"false",error_type:"agent_canceled",cost_usd:"0.10",input_tokens:"2",output_tokens:"1"},
+    {model:"session-error",status:"0",error:"true",source:"session",cost_usd:"0.05",input_tokens:"1"},
+    {model:"locally-rejected",provider:"",status:"403",error:"true",rejected:"true"},
+    {model:"explicit-zero",cost_usd:"0",input_tokens:"1",output_tokens:"2"},
+    {model:"plan-only",credits:"2.25",input_tokens:"3"},
+  );
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const result = await run(t,csv,{format});
+    assert.equal(result.status,0,result.stderr);
+    const output = receiptText(result, format);
+    const field = (label, value) => assert.match(output,new RegExp(label+"\\s+"+value));
+    field("API 已计价小计","\\$1\\.05");
+    field("请求数","6");
+    field("失败请求","2");
+    field("取消请求","1");
+    field("重试成功","1");
+    field("转交尝试","2");
+    field("本地拒绝","1");
+    field("未计价记录","2");
+    field("积分记录","1");
+    field("输入","28");
+    field("输出","29");
+    field("缓存写入","7");
+    field("缓存读取","7");
+    assert.match(output,/served-final(?:<[^>]+>)*\s*\$0\.20/);
+    assert.match(output,/served-first(?:<[^>]+>)*\s*\$0\.30/);
+    assert.match(output,/failed(?:<[^>]+>)*\s*\$0\.40/);
+    assert.doesNotMatch(output,/locally-rejected|fictional-(?:key|account|error)-hidden/);
+    assert.doesNotMatch(output,/旧版 CSV/);
+  }
+});
+
+test("no USD amounts is not a zero bill, explicit zero still is", async t => {
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const unknown = await run(t,ledgerCsv({model:"unknown-price",credits:"0",input_tokens:"1"}),{format});
+    assert.equal(unknown.status,0,unknown.stderr);
+    const u = receiptText(unknown, format);
+    assert.match(u,/API 已计价小计(?:<[^>]+>)*\s*未计价/);
+    assert.match(u,/unknown-price(?:<[^>]+>)*\s*未计价/);
+    assert.doesNotMatch(u,/\$0\.00/);
+    const zero = await run(t,ledgerCsv({model:"known-zero",cost_usd:"0",input_tokens:"1"}),{format});
+    assert.equal(zero.status,0,zero.stderr);
+    const z = receiptText(zero, format);
+    assert.match(z,/API 总费用(?:<[^>]+>)*\s*\$0\.00/);
+    assert.match(z,/known-zero(?:<[^>]+>)*\s*\$0\.00/);
+    assert.doesNotMatch(z,/未计价/);
+  }
+});
+
+for (const [label, fields] of [
+  ["invalid status",{status:"500junk",error:"true"}],
+  ["invalid error flag",{error:"unknown"}],
+  ["invalid handed_on flag",{handed_on:"unknown"}],
+  ["invalid rejected flag",{rejected:"unknown"}],
+  ["invalid tries",{tries:"1.5"}],
+  ["malformed cost even on a failed row",{status:"500",error:"true",cost_usd:"NaN"}],
+]) {
+  test(`rejects ${label} rather than publishing incomplete accounting`,async t=>{
+    expectRejected(await run(t,ledgerCsv(fields)));
+  });
+}
+test("a partial CSV followed by a nonzero Magpie exit does not publish a receipt", async t=>{
+  const result = await run(t,ledgerCsv({cost_usd:"1.00"}),{exit:2});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/magpie usage failed/);
+  assert.doesNotMatch(result.stdout,/API 总费用|API 已计价小计/);
+});
+
+
+test("legacy missing classification fields remain explicitly unknown", async t => {
+  const result = await run(t, "time,agent,model,cost_usd\n2026-01-01T00:00:00Z,fixture,m,1.00\n");
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/旧版 CSV/);
+  assert.match(result.stdout,/状态未明请求\s+1/);
+  assert.match(result.stdout,/API 总费用\s+\$1\.00/);
+  assert.doesNotMatch(result.stdout,/失败请求|取消请求|重试成功/);
+});
+
+test("status 499 with the error flag true is a failure, not a cancellation", async t => {
+  const result = await run(t, ledgerCsv(
+    {model:"failed-499",status:"499",error:"true",cost_usd:"0.25"},
+    {model:"cancel-499",status:"499",error:"false",cost_usd:"0.50",error_type:"agent_canceled"},
+  ));
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/API 总费用\s+\$0\.75/);
+  assert.match(result.stdout,/请求数\s+2/);
+  assert.match(result.stdout,/失败请求\s+1/);
+  assert.match(result.stdout,/取消请求\s+1/);
+});
+
+test("six-decimal exported amounts stay distinct from explicit zero and unknown", async t => {
+  const csv = ledgerCsv(
+    {model:"known-micro",cost_usd:"0.000001"},
+    {model:"known-zero",cost_usd:"0.000000"},
+    {model:"unknown",cost_usd:""},
+  );
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const result = await run(t, csv, {format});
+    assert.equal(result.status,0,result.stderr);
+    const output = receiptText(result,format);
+    assert.match(output,/API 已计价小计\s+\$0\.000001\b/);
+    assert.match(output,/known-micro\s+\$0\.000001\b/);
+    assert.match(output,/known-zero\s+\$0\.00\b/);
+    assert.match(output,/unknown\s+未计价/);
+  }
+});
+
+test("legacy nonzero amounts below one microdollar never display as zero", async t => {
+  for (const [amount, sign] of [["1e-7","<"],["-1e-7",">-"]]) {
+    for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+      const result = await run(t, head + "\n" + row(amount) + "\n", {format});
+      assert.equal(result.status,0,result.stderr);
+      const output = receiptText(result,format);
+      const prefix = format === "html" ? (sign === "<" ? "&lt;" : "&gt;-") : sign;
+      assert.ok(output.includes("API 总费用") && output.includes(prefix + "$0.000001"),output);
+      assert.doesNotMatch(output,/\$0\.00(?:\s|$)/);
+    }
+  }
+});
+
+test("larger known amounts retain wire precision without adding unnecessary zeros", async t => {
+  const result = await run(t,ledgerCsv({model:"six-digits",cost_usd:"1.234567"},{model:"two-digits",cost_usd:"2.50"}));
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/API 总费用\s+\$3\.734567\b/);
+  assert.match(result.stdout,/six-digits\s+\$1\.234567\b/);
+  assert.match(result.stdout,/two-digits\s+\$2\.50\b/);
 });

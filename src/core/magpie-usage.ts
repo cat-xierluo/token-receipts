@@ -22,6 +22,9 @@ export interface MagpieModelUsage {
   reasoningTokens: number;
   costUsd: number;
   credits: number;
+  pricedRows: number;
+  unpricedRows: number;
+  creditedRows: number;
 }
 
 export interface MagpieAgentUsage {
@@ -34,6 +37,9 @@ export interface MagpieAgentUsage {
   reasoningTokens: number;
   costUsd: number;
   credits: number;
+  pricedRows: number;
+  unpricedRows: number;
+  creditedRows: number;
   models: MagpieModelUsage[];
 }
 
@@ -49,8 +55,16 @@ export interface MagpieBill {
   reasoningTokens: number;
   totalCostUsd: number;
   totalCredits: number;
-  unpricedCalls: number;
+  unpricedCalls: number; // rows without a USD amount, not necessarily final requests
+  pricedRows: number;
+  creditedRows: number;
   failedCalls: number;
+  canceledCalls: number;
+  retriedCalls: number;
+  handedOnAttempts: number;
+  rejectedCalls: number;
+  unknownOutcomeCalls: number;
+  legacyOutcomeColumns: boolean;
   agents: MagpieAgentUsage[];
 }
 
@@ -100,6 +114,9 @@ interface UsageAccumulator {
   reasoningTokens: number;
   costUsd: number;
   credits: number;
+  pricedRows: number;
+  unpricedRows: number;
+  creditedRows: number;
 }
 
 const emptyAccumulator = (): UsageAccumulator => ({
@@ -111,25 +128,75 @@ const emptyAccumulator = (): UsageAccumulator => ({
   reasoningTokens: 0,
   costUsd: 0,
   credits: 0,
+  pricedRows: 0,
+  unpricedRows: 0,
+  creditedRows: 0,
 });
 
-const addRow = (
-  target: UsageAccumulator,
-  row: Record<string, string>,
-): boolean => {
-  const costRaw = row.cost_usd ?? "";
-  const unpriced = costRaw.trim() === "";
-  target.calls = checkedSum(target.calls, 1, true);
-  target.inputTokens = checkedSum(target.inputTokens, toNumber(row.input_tokens, true), true);
-  target.outputTokens = checkedSum(target.outputTokens, toNumber(row.output_tokens, true), true);
-  target.cacheWriteTokens = checkedSum(target.cacheWriteTokens, toNumber(row.cache_write_tokens, true), true);
-  target.cacheReadTokens = checkedSum(target.cacheReadTokens, toNumber(row.cache_read_tokens, true), true);
-  target.reasoningTokens = checkedSum(target.reasoningTokens, toNumber(row.reasoning_tokens, true), true);
-  target.credits = checkedSum(target.credits, toNumber(row.credits));
-  if (!unpriced) {
-    target.costUsd = checkedSum(target.costUsd, toNumber(costRaw));
+const flag = (value: string | undefined): boolean | undefined => {
+  if (value === undefined) return undefined;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  throw new Error("Invalid boolean CSV field");
+};
+
+interface BillingRow {
+  usage: UsageAccumulator;
+  handedOn: boolean;
+  rejected: boolean;
+  outcome: "answered" | "failed" | "canceled" | "unknown";
+  retried: boolean;
+}
+
+// Parse even failed or locally rejected rows before deciding how they count.
+// A valid cost is the amount Magpie exported; a blank is not a zero price.
+const parseBillingRow = (row: Record<string, string>): BillingRow => {
+  const handedOn = flag(row.handed_on) ?? false;
+  const rejected = flag(row.rejected) ?? false;
+  const failed = flag(row.error);
+  if (row.status !== undefined && !row.status.trim()) throw new Error("Missing CSV status");
+  const status = row.status === undefined ? undefined : toNumber(row.status, true);
+  const tries = toNumber(row.tries, true);
+  if (handedOn && rejected || failed === false && status !== undefined && status >= 400 && status !== 499) {
+    throw new Error("Inconsistent CSV outcome");
   }
-  return unpriced;
+  // In the current export the error flag already distinguishes cancellations
+  // from errors, including status 499. Older schemas may lack that flag.
+  const outcome: BillingRow["outcome"] =
+    status === 499 && failed === false ? "canceled"
+    : failed === true || status !== undefined && status >= 400 && status !== 499 ? "failed"
+    : status === 499 || status === undefined || failed === undefined && status === 0 ? "unknown"
+    : "answered";
+  const costRaw = row.cost_usd.trim();
+  const creditsRaw = (row.credits ?? "").trim();
+  return {
+    usage: {
+      calls: !handedOn && !rejected ? 1 : 0,
+      inputTokens: toNumber(row.input_tokens, true),
+      outputTokens: toNumber(row.output_tokens, true),
+      cacheWriteTokens: toNumber(row.cache_write_tokens, true),
+      cacheReadTokens: toNumber(row.cache_read_tokens, true),
+      reasoningTokens: toNumber(row.reasoning_tokens, true),
+      costUsd: toNumber(costRaw),
+      credits: toNumber(creditsRaw),
+      pricedRows: costRaw ? 1 : 0,
+      unpricedRows: costRaw ? 0 : 1,
+      creditedRows: creditsRaw ? 1 : 0,
+    },
+    handedOn,
+    rejected,
+    outcome,
+    retried: !handedOn && !rejected && outcome === "answered" && tries > 1,
+  };
+};
+
+const addRow = (target: UsageAccumulator, usage: UsageAccumulator): void => {
+  for (const name of ["calls", "inputTokens", "outputTokens", "cacheWriteTokens", "cacheReadTokens",
+    "reasoningTokens", "pricedRows", "unpricedRows", "creditedRows"] as const) {
+    target[name] = checkedSum(target[name], usage[name], true);
+  }
+  target.costUsd = checkedSum(target.costUsd, usage.costUsd);
+  target.credits = checkedSum(target.credits, usage.credits);
 };
 
 const finalizeAgent = (
@@ -152,8 +219,13 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
     const totals = emptyAccumulator();
     const agents = new Map<string, UsageAccumulator>();
     const modelsByAgent = new Map<string, Map<string, MagpieModelUsage>>();
-    let unpricedCalls = 0;
     let failedCalls = 0;
+    let canceledCalls = 0;
+    let retriedCalls = 0;
+    let handedOnAttempts = 0;
+    let rejectedCalls = 0;
+    let unknownOutcomeCalls = 0;
+    let legacyOutcomeColumns = false;
     let header: string[] | null = null;
     let columnIndex: Record<string, number> = {};
     let from: string | null = null;
@@ -213,6 +285,9 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         invalid = new Set(cells).size !== cells.length || !["time", "agent", "model", "cost_usd"].every(
           (column) => header?.includes(column),
         );
+        legacyOutcomeColumns = !["status", "error", "handed_on", "rejected", "tries", "error_type"].every(
+          (column) => header?.includes(column),
+        );
         columnIndex = Object.fromEntries(
           cells.map((name, index) => [name, index]),
         );
@@ -240,19 +315,30 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         }
       }
 
-      // Failed attempts (4xx/5xx) never reached the model: keep them out of
-      // the request count and cost, and report them separately.
-      if (row.error === "true" || Number(row.status) >= 400) {
-        failedCalls += 1;
-        return;
-      }
-
       try {
-        if (addRow(totals, row)) unpricedCalls += 1;
+        const parsed = parseBillingRow(row);
+        if (parsed.rejected) {
+          rejectedCalls = checkedSum(rejectedCalls, 1, true);
+          return;
+        }
+        // Every non-rejected ledger row can carry usage and money, even
+        // a failed or abandoned attempt. Only final rows count requests.
+        if (parsed.handedOn) {
+          handedOnAttempts = checkedSum(handedOnAttempts, 1, true);
+        } else if (parsed.outcome === "failed") {
+          failedCalls = checkedSum(failedCalls, 1, true);
+        } else if (parsed.outcome === "canceled") {
+          canceledCalls = checkedSum(canceledCalls, 1, true);
+        } else if (parsed.retried) {
+          retriedCalls = checkedSum(retriedCalls, 1, true);
+        } else if (parsed.outcome === "unknown") {
+          unknownOutcomeCalls = checkedSum(unknownOutcomeCalls, 1, true);
+        }
+        addRow(totals, parsed.usage);
 
         const agentName = row.agent || "unknown";
         const agent = agents.get(agentName) ?? emptyAccumulator();
-        addRow(agent, row);
+        addRow(agent, parsed.usage);
         agents.set(agentName, agent);
 
         const modelName =
@@ -265,7 +351,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
             model: modelName,
             ...emptyAccumulator(),
           } satisfies MagpieModelUsage);
-        addRow(model, row);
+        addRow(model, parsed.usage);
         modelMap.set(modelName, model);
         modelsByAgent.set(agentName, modelMap);
       } catch {
@@ -310,8 +396,16 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         reasoningTokens: totals.reasoningTokens,
         totalCostUsd: totals.costUsd,
         totalCredits: totals.credits,
-        unpricedCalls,
+        unpricedCalls: totals.unpricedRows,
+        pricedRows: totals.pricedRows,
+        creditedRows: totals.creditedRows,
         failedCalls,
+        canceledCalls,
+        retriedCalls,
+        handedOnAttempts,
+        rejectedCalls,
+        unknownOutcomeCalls,
+        legacyOutcomeColumns,
         agents: agentRows,
       });
     });
