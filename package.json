@@ -1,7 +1,7 @@
 {
   "name": "token-receipts",
   "version": "2.0.2",
-  "description": "Thermal-receipt style usage reports for AI coding sessions (Claude Code, OpenAI Codex CLI). Multi-model pricing, dual currency, BLE thermal printing.",
+  "description": "Thermal-receipt style usage reports for Magpie and AI coding sessions. Magpie calendar summaries, multi-model pricing, dual currency and BLE thermal printing.",
   "license": "MIT",
   "author": "Chris Hutchinson <github.com/chrishutchinson>",
   "contributors": [
@@ -33,6 +33,7 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [
+    "magpie",
     "claude-code",
     "codex",
     "receipt",

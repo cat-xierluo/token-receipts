@@ -15,7 +15,7 @@ let closeBluetoothProcess = false;
 
 program
   .name("token-receipts")
-  .description("Generate thermal-style receipts for your Claude Code usage")
+  .description("Generate thermal-style usage receipts for Magpie and AI coding sessions")
   .version("1.0.0");
 
 // Generate command

@@ -2,7 +2,7 @@
 
 > Fork 自 [chrishutchinson/token-receipts](https://github.com/chrishutchinson/token-receipts)，在原版基础上做了多模型适配和本地化改造。
 
-原版是个很酷的项目——每次 Claude Code 会话结束，自动生成一张热敏打印机风格的收据，显示 token 用量和费用。
+本项目用于把模型用量和费用生成热敏打印机风格的收据。日常通过 Magpie 使用模型时，优先使用下方的 Magpie 日/月账单；原有 Claude Code、Codex CLI 会话收据仍然保留。
 
 我在日常使用中主要跑 DeepSeek、GLM 这些国产模型，原版只支持 Anthropic 的定价，所以做了一些改动：
 
@@ -17,7 +17,30 @@
 
 ![示例打印收据照片](thermal-receipt.jpeg)
 
-## 安装
+## Magpie 优先：按日、按月看账单
+
+如果日常通过 [Magpie](https://usemagpie.ai) 使用模型，建议直接使用 Magpie 的用量数据，不必安装 Claude Code / Codex CLI，也不必安装会话结束 hook。先启动自己本机的 Magpie 网关，再在包含本功能的源码检出中执行（Node.js 22+）：
+
+```bash
+npm ci
+npm run build
+# 指定日期（按 Magpie 配置的日界线）
+node bin/token-receipts.js magpie-period 2027-01-01
+# 指定月份，按 Agent 和供应商/模型分别汇总
+node bin/token-receipts.js magpie-period 2027-01 --breakdown
+# 机器可读的账单
+node bin/token-receipts.js magpie-period 2027-01 --output json
+# HTML 小票：显式保存为一个新文件，不会覆盖已有文件
+node bin/token-receipts.js magpie-period 2027-01 --output html --out magpie-2027-01.html
+```
+
+`magpie-period` 只读取本机网关的已报告摘要，默认端口 3425；可用 `--port` 显式指定实际端口。它不扫描会话日志、不读取 API Key、不安装 hook，也不会自动打开浏览器或打印。金额是 Magpie 有效价格的美元估算，不等于实际扣费、发票或套餐费用；套餐积分另列，数据缺口标为部分账单（退出码 2）。没有已报告的缺口也不证明每次请求均已计量。
+
+需要近 7/30 天滚动区间或已有热敏打印流程时，可以继续用下方的 `magpie` 命令（要求本机 Magpie CLI 可用）。其 CSV 可能包含网关以外的直连或上报记录，不能与 `magpie-period` 的仅网关总计相加。旧 `generate`、`daily`、`monthly` 和 `setup` 保留原有会话日志工作流，不是 Magpie 的前置条件。完整的时间口径、选项及数据边界见 [Magpie 日/月账单说明](docs/MAGPIE-PERIOD.md)。
+
+## 旧会话日志工作流：安装 hook（可选）
+
+以下安装和自动收据流程仅用于原有 Claude Code 会话日志工作流，使用 Magpie 不需要此步骤。
 
 ```bash
 npx token-receipts setup
@@ -200,7 +223,8 @@ Codex 会话归档后移至 `~/.codex/archived_sessions/`，`daily` 和 `monthly
 ## 系统要求
 
 - Node.js >= 22.0.0
-- Claude Code（或 OpenAI Codex CLI）
+- Magpie 日/月摘要：正在运行的本机 Magpie 网关；滚动区间：本机 Magpie CLI
+- 旧会话日志工作流（可选）：Claude Code 或 OpenAI Codex CLI
 
 ## 路线图
 
