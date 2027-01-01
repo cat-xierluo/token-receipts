@@ -36,6 +36,7 @@ globalThis.Date = class extends RealDate {
     const { args, env } = invocationOptions(amount, out);
     const result = spawnSync(process.execPath, args, { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result;
   }
   function runAsync(amount, out) {
     const { args, env } = invocationOptions(amount, out);
@@ -51,7 +52,7 @@ globalThis.Date = class extends RealDate {
       });
     });
   }
-  return { root, home, run, runAsync };
+  return { root, home, run, runAsync, invocationOptions };
 }
 
 test('two same-minute Magpie exports retain distinct completed receipts', t => {
@@ -75,7 +76,7 @@ test('Downloads mirror cannot overwrite an existing receipt with the same name',
   mkdirSync(downloads);
   const sentinel = join(downloads, 'magpie-bill-today-20270101-1234.html');
   writeFileSync(sentinel, 'preserve previous receipt');
-  run('3.75');
+  const result = run('3.75');
   assert.equal(readFileSync(sentinel, 'utf8'), 'preserve previous receipt');
   const mirror = readdirSync(downloads).filter(f => f !== 'magpie-bill-today-20270101-1234.html');
   assert.equal(mirror.length, 1);
@@ -83,6 +84,8 @@ test('Downloads mirror cannot overwrite an existing receipt with the same name',
   const archivedFiles = readdirSync(archive);
   assert.equal(archivedFiles.length, 1);
   assert.equal(readFileSync(join(downloads, mirror[0]), 'utf8'), readFileSync(join(archive, archivedFiles[0]), 'utf8'));
+  assert.ok(result.stdout.includes(join(archive, archivedFiles[0])));
+  assert.ok(result.stdout.includes(join(downloads, mirror[0])));
 });
 
 
@@ -97,4 +100,42 @@ test('concurrent same-stamp exports assign each receipt a new file', async t => 
     return html.match(/class="bill-total">([^<]+)</)?.[1];
   }).sort();
   assert.deepEqual(amounts, ['$4.25', '$5.50', '$6.75']);
+});
+
+
+test('primary receipt is reported and retained when optional Downloads copy fails', t => {
+  const {home, run} = fixture(t);
+  const downloads = join(home, 'Downloads');
+  writeFileSync(downloads, 'not a directory');
+  const result = run('7.25');
+  const archive = join(home, '.token-receipts', 'magpie');
+  const names = readdirSync(archive);
+  assert.equal(names.length, 1);
+  const receipt = join(archive, names[0]);
+  assert.ok(result.stdout.includes(receipt));
+  assert.match(result.stderr, /Downloads/);
+  assert.match(readFileSync(receipt, 'utf8'), /\$7\.25/);
+  assert.equal(readFileSync(downloads, 'utf8'), 'not a directory');
+});
+
+test('primary output failure remains an error and does not claim a saved receipt', t => {
+  const {root, invocationOptions} = fixture(t);
+  const out = join(root, 'not-a-directory');
+  writeFileSync(out, 'sentinel');
+  const {args, env} = invocationOptions('8.25', out);
+  const result = spawnSync(process.execPath, args, {env, encoding: 'utf8'});
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /HTML:/);
+  assert.equal(readFileSync(out, 'utf8'), 'sentinel');
+});
+
+
+test('missing Downloads directory leaves only the primary receipt without a warning', t => {
+  const {home, run} = fixture(t);
+  const result = run('9.25');
+  const archive = join(home, '.token-receipts', 'magpie');
+  const names = readdirSync(archive);
+  assert.equal(names.length, 1);
+  assert.ok(result.stdout.includes(join(archive, names[0])));
+  assert.doesNotMatch(result.stderr, /Downloads copy failed/);
 });

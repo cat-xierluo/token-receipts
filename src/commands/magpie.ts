@@ -130,10 +130,17 @@ export class MagpieCommand {
     let savedPath = projectPath;
     const downloads = join(homedir(), "Downloads");
     if (!outDir && existsSync(downloads)) {
-      savedPath = writeUniqueReceipt(downloads, basename(projectPath, ".html"), html);
+      try {
+        savedPath = writeUniqueReceipt(downloads, basename(projectPath, ".html"), html);
+      } catch (error) {
+        console.warn(chalk.yellow(`  Downloads copy failed (primary receipt retained): ${(error as Error).message}`));
+      }
     }
 
-    console.log(chalk.green(`  HTML: ${savedPath}`));
+    console.log(chalk.green(`  HTML: ${projectPath}`));
+    if (savedPath !== projectPath) {
+      console.log(chalk.green(`  Downloads copy: ${savedPath}`));
+    }
     if (open) {
       if (process.platform === "darwin") {
         await execFileAsync("open", [savedPath]);
