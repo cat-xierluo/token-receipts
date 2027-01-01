@@ -1,12 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('../bin/token-receipts.js', import.meta.url));
+const zone = process.env.TZ || 'UTC';
+const frozen = '2027-01-01T12:34:15Z';
+const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+  timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+}).formatToParts(new Date(frozen)).map(({type, value}) => [type, value]));
+const stem = `magpie-bill-today-${parts.year}${parts.month}${parts.day}-${parts.hour}${parts.minute}`;
+const fileMode = path => statSync(path).mode & 0o777;
+const assertOwnerOnly = path => {
+  if (process.platform !== 'win32') assert.equal(fileMode(path), 0o600, path);
+};
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'magpie-receipt-files-'));
@@ -17,10 +28,11 @@ function fixture(t) {
   mkdirSync(home);
   writeFileSync(join(bin, 'magpie'), '#!/bin/sh\ncat "$MAGPIE_FIXTURE_CSV"\n', { mode: 0o700 });
   const freeze = join(root, 'freeze.mjs');
-  writeFileSync(freeze, `const RealDate = Date;
+  writeFileSync(freeze, `if (process.platform !== 'win32') process.umask(0o022);
+const RealDate = Date;
 globalThis.Date = class extends RealDate {
-  constructor(...args) { super(...(args.length ? args : ['2027-01-01T12:34:15Z'])); }
-  static now() { return new RealDate('2027-01-01T12:34:15Z').getTime(); }
+  constructor(...args) { super(...(args.length ? args : ['${frozen}'])); }
+  static now() { return new RealDate('${frozen}').getTime(); }
 };\n`);
   let invocation = 0;
   function invocationOptions(amount, out) {
@@ -29,7 +41,7 @@ globalThis.Date = class extends RealDate {
       `2027-01-01T12:00:00Z,fixture,model-a,100,20,${amount},200,false\n`);
     const args = ['--import', freeze, cli, 'magpie', 'today', '--output', 'html'];
     if (out) args.push('--out', out);
-    const env = { ...process.env, HOME: home, TZ: 'UTC', PATH: bin + ':' + process.env.PATH, MAGPIE_FIXTURE_CSV: csv };
+    const env = { ...process.env, HOME: home, TZ: zone, PATH: bin + ':' + process.env.PATH, MAGPIE_FIXTURE_CSV: csv };
     return { args, env };
   }
   function run(amount, out) {
@@ -66,6 +78,7 @@ test('two same-minute Magpie exports retain distinct completed receipts', t => {
   const files = readdirSync(out);
   assert.equal(files.length, 2);
   assert.equal(readFileSync(join(out, first[0]), 'utf8'), original);
+  for (const file of files) assertOwnerOnly(join(out, file));
   assert.match(original, /\$1\.25/);
   assert.match(readFileSync(join(out, files.find(f => f !== first[0])), 'utf8'), /\$2\.50/);
 });
@@ -74,15 +87,24 @@ test('Downloads mirror cannot overwrite an existing receipt with the same name',
   const {home, run} = fixture(t);
   const downloads = join(home, 'Downloads');
   mkdirSync(downloads);
-  const sentinel = join(downloads, 'magpie-bill-today-20270101-1234.html');
+  const sentinel = join(downloads, stem + '.html');
   writeFileSync(sentinel, 'preserve previous receipt');
+  if (process.platform !== 'win32') chmodSync(sentinel, 0o644);
+  const originalMode = fileMode(sentinel);
+  const originalDirectoryMode = fileMode(downloads);
   const result = run('3.75');
   assert.equal(readFileSync(sentinel, 'utf8'), 'preserve previous receipt');
-  const mirror = readdirSync(downloads).filter(f => f !== 'magpie-bill-today-20270101-1234.html');
+  if (process.platform !== 'win32') {
+    assert.equal(fileMode(sentinel), originalMode);
+    assert.equal(fileMode(downloads), originalDirectoryMode);
+  }
+  const mirror = readdirSync(downloads).filter(f => f !== stem + '.html');
   assert.equal(mirror.length, 1);
   const archive = join(home, '.token-receipts', 'magpie');
   const archivedFiles = readdirSync(archive);
   assert.equal(archivedFiles.length, 1);
+  assertOwnerOnly(join(archive, archivedFiles[0]));
+  assertOwnerOnly(join(downloads, mirror[0]));
   assert.equal(readFileSync(join(downloads, mirror[0]), 'utf8'), readFileSync(join(archive, archivedFiles[0]), 'utf8'));
   assert.ok(result.stdout.includes(join(archive, archivedFiles[0])));
   assert.ok(result.stdout.includes(join(downloads, mirror[0])));
@@ -96,6 +118,7 @@ test('concurrent same-stamp exports assign each receipt a new file', async t => 
   const files = readdirSync(out);
   assert.equal(files.length, 3);
   const amounts = files.map(f => {
+    assertOwnerOnly(join(out, f));
     const html = readFileSync(join(out, f), 'utf8');
     return html.match(/class="bill-total">([^<]+)</)?.[1];
   }).sort();
@@ -115,6 +138,7 @@ test('primary receipt is reported and retained when optional Downloads copy fail
   assert.ok(result.stdout.includes(receipt));
   assert.match(result.stderr, /Downloads/);
   assert.match(readFileSync(receipt, 'utf8'), /\$7\.25/);
+  assertOwnerOnly(receipt);
   assert.equal(readFileSync(downloads, 'utf8'), 'not a directory');
 });
 
@@ -138,4 +162,35 @@ test('missing Downloads directory leaves only the primary receipt without a warn
   assert.equal(names.length, 1);
   assert.ok(result.stdout.includes(join(archive, names[0])));
   assert.doesNotMatch(result.stderr, /Downloads copy failed/);
+  assertOwnerOnly(join(archive, names[0]));
+});
+
+
+test('new private receipts leave existing archive and explicit output files and directories unchanged', t => {
+  const {root, home, run} = fixture(t);
+  const archive = join(home, '.token-receipts', 'magpie');
+  const explicit = join(root, 'explicit');
+  const downloads = join(home, 'Downloads');
+  for (const directory of [archive, explicit, downloads]) mkdirSync(directory, { recursive: true });
+  for (const directory of [archive, explicit]) {
+    if (process.platform !== 'win32') chmodSync(directory, 0o755);
+    const sentinel = join(directory, stem + '.html');
+    writeFileSync(sentinel, 'legacy ' + directory);
+    if (process.platform !== 'win32') chmodSync(sentinel, 0o640);
+    const previousMode = fileMode(sentinel), previousBytes = readFileSync(sentinel), directoryMode = fileMode(directory);
+    const result = run('10.25', directory === explicit ? explicit : undefined);
+    const newFile = join(directory, stem + '-2.html');
+    assert.ok(result.stdout.includes(newFile));
+    assert.deepEqual(readFileSync(sentinel), previousBytes);
+    if (process.platform !== 'win32') {
+      assert.equal(fileMode(sentinel), previousMode);
+      assert.equal(fileMode(directory), directoryMode);
+    }
+    assertOwnerOnly(newFile);
+    assert.match(readFileSync(newFile, 'utf8'), /\$10\.25/);
+  }
+  const mirrors = readdirSync(downloads);
+  assert.equal(mirrors.length, 1, 'explicit output does not create a Downloads copy');
+  assertOwnerOnly(join(downloads, mirrors[0]));
+  assert.deepEqual(readFileSync(join(downloads, mirrors[0])), readFileSync(join(archive, stem + '-2.html')));
 });

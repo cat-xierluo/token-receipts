@@ -30,7 +30,7 @@ function writeUniqueReceipt(directory: string, stem: string, html: string): stri
     const name = sequence === 1 ? `${stem}.html` : `${stem}-${sequence}.html`;
     const path = join(directory, name);
     try {
-      writeFileSync(path, html, { encoding: "utf-8", flag: "wx" });
+      writeFileSync(path, html, { encoding: "utf-8", flag: "wx", mode: 0o600 });
       return path;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

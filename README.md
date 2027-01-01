@@ -137,6 +137,8 @@ npx token-receipts magpie 30d --output html --out ~/Desktop
 
 同一分钟重复导出 Magpie HTML 账单时，已有收据保持不变；文件名冲突会自动追加编号（包括 Downloads 的副本）。默认主收据保存在 `~/.token-receipts/magpie/`；若可选的 Downloads 副本写入失败，命令仍会显示主收据路径并给出警告，不需要重新导出。
 
+在 POSIX 系统上，主收据、Downloads 副本和自选目录内的新建 Magpie HTML 均使用仅所有者可读写的文件模式（0600，umask 可进一步收紧）；既有收据及目录权限不变。Windows 仍遵循系统文件权限机制。
+
 账单包含 API 总费用、请求数、输入/输出/缓存 token，以及按 agent 和模型的费用明细。数据来自 `magpie usage <span> --csv`，30 天跨度需要几十秒扫描。
 
 ### `print-image`
