@@ -12,7 +12,7 @@ import {
   type MagpieSpan,
 } from "../core/magpie-usage.js";
 import {
-  formatUsd,
+  formatMagpieAmount,
   renderMagpieBillHtml,
   renderMagpieBillText,
 } from "../core/magpie-bill-renderer.js";
@@ -50,7 +50,7 @@ export class MagpieCommand {
       throw error;
     }
     spinner.succeed(
-      `magpie 用量：${bill.totalCalls.toLocaleString("en-US")} 次请求 · ${formatUsd(bill.totalCostUsd)}`,
+      `magpie 用量：${bill.totalCalls.toLocaleString("en-US")} 次请求 · ${bill.unpricedCalls > 0 ? "已计价小计 " : ""}${formatMagpieAmount(bill.totalCostUsd, bill.pricedRows, bill.unpricedCalls)}`,
     );
 
     const needsHtml = outputs.some((format) => format === "html" || format === "bt");

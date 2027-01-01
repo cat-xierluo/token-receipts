@@ -5,7 +5,7 @@
  * receipts, so MiaoMiaoJiRenderer can screenshot and print it unchanged.
  */
 
-import type { MagpieBill, MagpieModelUsage } from "./magpie-usage.js";
+import type { MagpieBill, MagpieModelUsage, MagpieSource, MagpieSourceUsage, MagpieTokenMetric } from "./magpie-usage.js";
 
 const SPAN_LABEL: Record<MagpieBill["span"], string> = {
   today: "今日",
@@ -27,12 +27,42 @@ const escapeHtml = (value: string): string =>
     .replace(/'/g, "&#39;")
     .replace(/"/g, "&quot;");
 
-export const formatUsd = (value: number): string =>
-  new Intl.NumberFormat("en-US", {
+export const formatUsd = (value: number): string => {
+  // The exported amounts retain six decimal USD places. Preserve them
+  // through display, and distinguish smaller legacy amounts from zero.
+  if (value > 0 && value < 0.000001) return "<$0.000001";
+  if (value < 0 && value > -0.000001) return ">-$0.000001";
+  return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
-    maximumFractionDigits: 2,
-  }).format(value);
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  }).format(value === 0 ? 0 : value);
+};
+
+export const formatMagpieAmount = (value: number, pricedRows: number, unpricedRows: number): string =>
+  pricedRows === 0 && unpricedRows > 0 ? "未计价" : formatUsd(value);
+
+const totalLabel = (bill: MagpieBill): string =>
+  bill.unpricedCalls > 0 ? "API 已计价小计" : "API 总费用";
+
+const groupedAmount = (usage: Pick<MagpieModelUsage, "costUsd" | "pricedRows" | "unpricedRows">): string => {
+  const amount = formatMagpieAmount(usage.costUsd, usage.pricedRows, usage.unpricedRows);
+  return usage.pricedRows > 0 && usage.unpricedRows > 0
+    ? amount + " + " + usage.unpricedRows + " 条未计价"
+    : amount;
+};
+
+const LEGACY_NOTICE = "旧版 CSV 缺少完整的请求分类字段，次数仅按可见记录统计。";
+const LEGACY_SOURCE_NOTICE = "旧版 CSV 未提供来源字段，所有来源记为未知。";
+const SOURCE_NOTICE = "来源明细已包含于上方总计，不与单独网关账单相加。";
+const CACHE_NOTICE = "逐请求缓存计量完整性无法核实（当前 CSV 无可核实标记），零记录不代表未用缓存或免费。";
+const SOURCE_LABEL: Record<MagpieSource, string> = {
+  gateway: "网关",
+  direct: "Agent 直连",
+  reported: "上报",
+  unknown: "来源未知",
+};
 
 export const formatCompact = (value: number): string => {
   if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
@@ -43,32 +73,73 @@ export const formatCompact = (value: number): string => {
 
 const formatCount = (value: number): string => value.toLocaleString("en-US");
 
+const DISPLAYED_TOKEN_METRICS = [
+  ["输入", "inputTokens"], ["输出", "outputTokens"],
+  ["缓存写入", "cacheWriteTokens"], ["缓存读取", "cacheReadTokens"],
+] as const satisfies readonly (readonly [string, MagpieTokenMetric])[];
+const TOKEN_UNKNOWN_NOTICE = "Token 缺失不等于零；已报告数值仅为可见记录小计。";
+const hasUnknownTokenCounts = (bill: MagpieBill): boolean =>
+  DISPLAYED_TOKEN_METRICS.some(([, metric]) => bill.tokenUnknownRows[metric] > 0);
+const tokenAmount = (bill: MagpieBill, metric: MagpieTokenMetric): string => {
+  const unknown = bill.tokenUnknownRows[metric];
+  if (!unknown) return formatCompact(bill[metric]);
+  // Every included row is either priced or unpriced; rejected rows are absent.
+  const count = bill.pricedRows + bill.unpricedCalls;
+  return unknown === count ? `未知（${formatCount(unknown)} 条）`
+    : `已报告 ${formatCompact(bill[metric])}（${formatCount(unknown)} 条未知）`;
+};
+
+const accountingStats = (bill: MagpieBill): [string, string][] => {
+  const rows: [string, string][] = [
+    ["请求数", formatCount(bill.totalCalls)],
+    ...DISPLAYED_TOKEN_METRICS.map(([label, metric]): [string, string] => [label, tokenAmount(bill, metric)]),
+  ];
+  for (const [label, count] of [
+    ["失败请求", bill.failedCalls],
+    ["取消请求", bill.canceledCalls],
+    ["重试成功", bill.retriedCalls],
+    ["转交尝试", bill.handedOnAttempts],
+    ["本地拒绝", bill.rejectedCalls],
+    ["状态未明请求", bill.unknownOutcomeCalls],
+    ["未计价记录", bill.unpricedCalls],
+    ["积分记录", bill.creditedRows],
+  ] as const) {
+    if (count > 0) rows.push([label, formatCount(count)]);
+  }
+  return rows;
+};
+
 const dateOnly = (iso: string | null): string => (iso ? iso.slice(0, 10) : "");
 
 const rangeLabel = (bill: MagpieBill): string => {
   const from = dateOnly(bill.from);
   const to = dateOnly(bill.to);
-  if (!from) return SPAN_LABEL[bill.span];
-  if (bill.span === "today") return to;
-  return from === to ? from : `${from} ~ ${to}`;
+  if (!from) return "记录日期（本机时区）：无记录";
+  return "记录日期（本机时区）：" + (from === to ? from : `${from} ~ ${to}`);
 };
 
-const truncate = (value: string, max: number): string => {
-  const points = Array.from(value);
-  return points.length > max ? `${points.slice(0, max - 1).join("")}…` : value;
+const sourceLine = (value: MagpieSourceUsage): string =>
+  SOURCE_LABEL[value.source] + "  请求 " + formatCount(value.calls) + " · 记录 " +
+  formatCount(value.pricedRows + value.unpricedRows) + " · " + groupedAmount(value) +
+  (value.handedOnAttempts > 0 ? " · 转交尝试 " + formatCount(value.handedOnAttempts) : "");
+
+const modelLabel = (model: MagpieModelUsage): string => {
+  const basis = model.modelBasis === "recorded" ? "[记录型号] "
+    : model.modelBasis === "requested" ? "[请求型号] " : "";
+  return (model.provider ?? "未知供应商") + " · " + basis + model.model;
 };
 
 const statRow = (label: string, value: string): string =>
   `<div class="kv"><span class="k">${escapeHtml(label)}</span><span class="dots"></span><span class="v">${escapeHtml(value)}</span></div>`;
 
 const modelRow = (model: MagpieModelUsage): string =>
-  `<div class="model"><span class="name">${escapeHtml(truncate(model.model, 24))}</span><span class="dots"></span><span class="v">${escapeHtml(formatUsd(model.costUsd))}</span></div>`;
+  `<div class="model"><span class="name">${escapeHtml(modelLabel(model))}</span><span class="dots"></span><span class="v">${escapeHtml(groupedAmount(model))}</span></div>`;
 
 const agentBlock = (agent: MagpieBill["agents"][number]): string => {
   const shown = agent.models.slice(0, MAX_MODELS_PER_AGENT);
   const hidden = agent.models.length - shown.length;
   return `<div class="agent">
-  <div class="agent-head"><span class="name">${escapeHtml(truncate(displayAgent(agent.agent), 24))}</span><span class="v">${escapeHtml(formatUsd(agent.costUsd))}</span></div>
+  <div class="agent-head"><span class="name">${escapeHtml(displayAgent(agent.agent))}</span><span class="v">${escapeHtml(groupedAmount(agent))}</span></div>
   ${shown.map(modelRow).join("\n  ")}
   ${hidden > 0 ? `<div class="more">还有 ${hidden} 个模型</div>` : ""}
 </div>`;
@@ -137,6 +208,8 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
       letter-spacing: -1px;
     }
     .total-note { text-align: center; font-size: 13px; margin-bottom: 4px; }
+    .accounting-note { font-size: 13px; margin-top: 4px; }
+    .source-row { font-size: 14px; overflow-wrap: anywhere; }
     .kv { display: flex; align-items: baseline; margin: 2px 0; font-size: 17px; }
     .kv .k { white-space: nowrap; }
     .kv .dots {
@@ -145,7 +218,7 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
       margin: 0 5px;
       transform: translateY(-4px);
     }
-    .kv .v { white-space: nowrap; }
+    .kv .v { min-width: 0; overflow-wrap: anywhere; text-align: right; }
     .section-title {
       display: flex;
       justify-content: space-between;
@@ -172,14 +245,14 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
       margin: 2px 0;
     }
     .agent-head .name, .model .name { min-width: 0; overflow-wrap: anywhere; }
-    .agent-head .v { flex-shrink: 0; white-space: nowrap; }
+    .agent-head .v { text-align: right; overflow-wrap: anywhere; }
     .model .dots {
       flex: 1;
       border-bottom: 1px dotted #000;
       margin: 0 4px;
       transform: translateY(-3px);
     }
-    .model .v { white-space: nowrap; }
+    .model .v { text-align: right; overflow-wrap: anywhere; }
     .more { padding-left: 8px; font-size: 14px; margin-top: 3px; }
     .footer {
       margin-top: 16px;
@@ -220,22 +293,27 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
 
     <div class="separator"></div>
 
-    <div class="total-label">API 总费用</div>
-    <div class="bill-total">${escapeHtml(formatUsd(bill.totalCostUsd))}</div>
+    <div class="total-label">${totalLabel(bill)}</div>
+    <div class="bill-total">${escapeHtml(formatMagpieAmount(bill.totalCostUsd, bill.pricedRows, bill.unpricedCalls))}</div>
     <div class="total-note">按 API 价格估算 · 非发票</div>
 
     <div class="separator"></div>
 
-    ${statRow("请求数", formatCount(bill.totalCalls))}
-    ${statRow("输入", formatCompact(bill.inputTokens))}
-    ${statRow("输出", formatCompact(bill.outputTokens))}
-    ${statRow("缓存读取", formatCompact(bill.cacheReadTokens))}
-    ${bill.failedCalls > 0 ? statRow("失败请求", `${formatCount(bill.failedCalls)} 次`) : ""}
-    ${bill.unpricedCalls > 0 ? statRow("未计价请求", `${formatCount(bill.unpricedCalls)} 次`) : ""}
+    ${accountingStats(bill).map(([label, value]) => statRow(label, value)).join("\n    ")}
+    ${hasUnknownTokenCounts(bill) ? '<div class="accounting-note">' + escapeHtml(TOKEN_UNKNOWN_NOTICE) + '</div>' : ""}
+    ${bill.legacyOutcomeColumns ? '<div class="accounting-note">' + escapeHtml(LEGACY_NOTICE) + '</div>' : ""}
+    ${bill.creditedRows > 0 ? '<div class="accounting-note">积分按各自套餐计量，不折算 USD。</div>' : ""}
 
     <div class="separator"></div>
 
-    <div class="section-title"><span>AGENT / 模型</span><span>费用</span></div>
+    <div class="section-title"><span>来源 / 已知费用</span></div>
+    ${bill.sources.map(value => '<div class="source-row">' + escapeHtml(sourceLine(value)) + '</div>').join("\n    ")}
+    ${!bill.sourceColumnPresent ? '<div class="accounting-note">' + escapeHtml(LEGACY_SOURCE_NOTICE) + '</div>' : ""}
+    <div class="accounting-note">${escapeHtml(SOURCE_NOTICE)} ${escapeHtml(CACHE_NOTICE)}</div>
+
+    <div class="separator"></div>
+
+    <div class="section-title"><span>AGENT / 供应商 / 型号</span><span>费用</span></div>
     ${shownAgents.map(agentBlock).join("\n")}
     ${hiddenAgents > 0 ? `<div class="more">还有 ${hiddenAgents} 个 agent</div>` : ""}
 
@@ -260,18 +338,23 @@ export function renderMagpieBillText(bill: MagpieBill): string {
   lines.push("AI 账单");
   lines.push(`${SPAN_LABEL[bill.span]} · ${rangeLabel(bill)}`);
   lines.push("");
-  lines.push(`API 总费用  ${formatUsd(bill.totalCostUsd)}`);
-  lines.push(`请求数      ${formatCount(bill.totalCalls)}`);
-  lines.push(`输入        ${formatCompact(bill.inputTokens)}`);
-  lines.push(`输出        ${formatCompact(bill.outputTokens)}`);
-  lines.push(`缓存读取    ${formatCompact(bill.cacheReadTokens)}`);
-  if (bill.failedCalls > 0) lines.push(`失败请求    ${formatCount(bill.failedCalls)}`);
-  if (bill.unpricedCalls > 0) lines.push(`未计价      ${formatCount(bill.unpricedCalls)}`);
+  lines.push(`${totalLabel(bill)}  ${formatMagpieAmount(bill.totalCostUsd, bill.pricedRows, bill.unpricedCalls)}`);
+  lines.push("按 Magpie 导出的 USD 金额估算 · 非发票");
+  for (const [label, value] of accountingStats(bill)) lines.push(`${label}    ${value}`);
+  if (hasUnknownTokenCounts(bill)) lines.push(TOKEN_UNKNOWN_NOTICE);
+  if (bill.legacyOutcomeColumns) lines.push(LEGACY_NOTICE);
+  if (bill.creditedRows > 0) lines.push("积分按各自套餐计量，不折算 USD。");
+  lines.push("");
+  lines.push("来源 / 已知费用");
+  for (const value of bill.sources) lines.push(sourceLine(value));
+  if (!bill.sourceColumnPresent) lines.push(LEGACY_SOURCE_NOTICE);
+  lines.push(SOURCE_NOTICE);
+  lines.push(CACHE_NOTICE);
   lines.push("");
   for (const agent of bill.agents) {
-    lines.push(`${displayAgent(agent.agent)}  ${formatUsd(agent.costUsd)}`);
+    lines.push(`${displayAgent(agent.agent)}  ${groupedAmount(agent)}`);
     for (const model of agent.models.slice(0, MAX_MODELS_PER_AGENT)) {
-      lines.push(`  ${model.model}  ${formatUsd(model.costUsd)}`);
+      lines.push(`  ${modelLabel(model)}  ${groupedAmount(model)}`);
     }
   }
   return lines.join("\n");
