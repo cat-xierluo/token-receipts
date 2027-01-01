@@ -101,9 +101,8 @@ const dateOnly = (iso: string | null): string => (iso ? iso.slice(0, 10) : "");
 const rangeLabel = (bill: MagpieBill): string => {
   const from = dateOnly(bill.from);
   const to = dateOnly(bill.to);
-  if (!from) return SPAN_LABEL[bill.span];
-  if (bill.span === "today") return to;
-  return from === to ? from : `${from} ~ ${to}`;
+  if (!from) return "记录日期（本机时区）：无记录";
+  return "记录日期（本机时区）：" + (from === to ? from : `${from} ~ ${to}`);
 };
 
 const sourceLine = (value: MagpieSourceUsage): string =>

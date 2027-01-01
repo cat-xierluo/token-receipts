@@ -12,23 +12,26 @@ const head = "time,agent,model,cost_usd,input_tokens,output_tokens,status,error"
 const row = (cost, input = "10", output = "20", status = "200", error = "false") =>
   `2026-01-01T00:00:00Z,synthetic-agent,synthetic-model,${cost},${input},${output},${status},${error}`;
 
-async function run(t, csv, { format = "console", exit = 0 } = {}) {
+async function run(t, csv, { format = "console", exit = 0, span = "7d", tz } = {}) {
   const home = await mkdtemp(join(tmpdir(), "bill-fixture-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const bin = join(home, "bin");
   await mkdir(bin);
-  await writeFile(join(bin, "magpie"), '#!/bin/sh\n[ "$1 $2 $3" = "usage 7d --csv" ] || exit 2\n/bin/cat "$SYNTHETIC_CSV" || exit 1\nexit "$SYNTHETIC_EXIT_CODE"\n', { mode: 0o700 });
+  await writeFile(join(bin, "magpie"), '#!/bin/sh\n[ "$1 $2 $3" = "usage $SYNTHETIC_SPAN --csv" ] || exit 2\n/bin/cat "$SYNTHETIC_CSV" || exit 1\nexit "$SYNTHETIC_EXIT_CODE"\n', { mode: 0o700 });
   const input = join(home, "fixture.csv");
   await writeFile(input, csv);
   const out = join(home, "out");
-  const result = spawnSync(process.execPath, ["bin/token-receipts.js", "magpie", "7d", "--output", format, "--out", out], {
-    env: { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, SYNTHETIC_CSV: input, SYNTHETIC_EXIT_CODE: String(exit), FORCE_COLOR: "0", NO_COLOR: "1" },
+  const result = spawnSync(process.execPath, ["bin/token-receipts.js", "magpie", span, "--output", format, "--out", out], {
+    env: { ...process.env, ...(tz ? { TZ: tz } : {}), HOME: home, USERPROFILE: home, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, SYNTHETIC_CSV: input, SYNTHETIC_SPAN: span, SYNTHETIC_EXIT_CODE: String(exit), FORCE_COLOR: "0", NO_COLOR: "1" },
     encoding: "utf8", input: "", timeout: 15000,
   });
   if (format === "html" && result.status === 0) {
     const names = await readdir(out);
     assert.equal(names.length, 1);
     result.html = await readFile(join(out, names[0]), "utf8");
+  }
+  if (format === "html" && result.status !== 0) {
+    await assert.rejects(readdir(out), { code: "ENOENT" });
   }
   return result;
 }
@@ -344,4 +347,69 @@ test("relative nested paths and embedded credential-shaped identifiers are maske
     assert.match(output,/Agent#\d+（隐藏）/);
     assert.doesNotMatch(output,/credential-marker-hidden|work\/client\/notes|openai\/customer\/nested-notes|account-marker-hidden|token-marker-hidden|relative-folder\/notes/);
   }
+});
+
+test("invalid Gregorian, missing or zoneless CSV timestamps never publish a priced bill", async t => {
+  for (const time of ["", "not-a-time", "2027-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
+    "2027-01-01", "2027-01-01T00:00:00", "2027-01-01T24:00:00Z", "2027-01-01T00:00:00+08:60",
+    "2027-01-01T00:00:00+24:00", "2027-01-01T00:00:00Z ",
+    "2027-01-01T00:00:60Z", "2027-01-01T00:00:00.1Z", "1900-02-29T00:00:00Z",
+    "0000-01-01T00:00:00Z", "9999-12-31T23:59:59-23:59"]) {
+    const csv = ledgerCsv({cost_usd: "1.25"}, {time, cost_usd: "9.00", input_tokens: "100"});
+    expectRejected(await run(t, csv));
+  }
+  expectRejected(await run(t, ledgerCsv({cost_usd: "1.25"}, {
+    time: "2027-02-30T00:00:00Z", cost_usd: "9.00",
+  }), {format: "html"}));
+  expectRejected(await run(t, ledgerCsv({
+    time: "invalid", rejected: "true", status: "403", error: "true",
+  })));
+});
+
+test("today receipt preserves both observed local date bounds from valid offset timestamps", async t => {
+  const csv = ledgerCsv(
+    {time: "2027-01-01T00:30:00-08:00", cost_usd: "1.25", input_tokens: "10"},
+    {time: "2027-01-01T00:30:00+09:00", cost_usd: "2.00", input_tokens: "20"},
+  );
+  // Crossings depend on the client's local time zone. Fix synthetic child
+  // TZ rather than assuming the test runner lives in either chosen zone.
+  for (const tz of ["Asia/Shanghai", "America/Los_Angeles"]) {
+    for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+      const result = await run(t, csv, {span: "today", format, tz});
+      assert.equal(result.status, 0, result.stderr);
+      const output = receiptText(result, format);
+      assert.match(output, /今日/);
+      assert.match(output, /记录日期（本机时区）：2026-12-31 ~ 2027-01-01/);
+      assert.match(output, /API 总费用\s+\$3\.25/);
+      assert.match(output, /输入\s+30/);
+    }
+  }
+  for (const tz of ["Pacific/Kiritimati", "Etc/GMT+12"]) {
+    const result = await run(t, csv, {span: "today", tz});
+    assert.equal(result.status, 0, result.stderr);
+    const expected = tz === "Pacific/Kiritimati" ? "2027-01-01" : "2026-12-31";
+    assert.ok(result.stdout.includes("记录日期（本机时区）：" + expected));
+    assert.doesNotMatch(result.stdout, /2026-12-31 ~ 2027-01-01/);
+  }
+});
+
+test("header-only CSV is a legitimate empty receipt; invalid observation is not", async t => {
+  const result = await run(t, currentHeader + "\n");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /请求数\s+0/);
+  assert.match(result.stdout, /记录日期（本机时区）：无记录/);
+});
+
+
+test("valid leap date, explicit zero offsets and Gregorian year padding stay accountable", async t => {
+  const csv = ledgerCsv(
+    {time: "2000-02-29T15:30:00+00:00", cost_usd: "1.00"},
+    {time: "2000-02-29T23:59:59Z", cost_usd: "2.00"},
+  );
+  const result = await run(t, csv);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /API 总费用\s+\$3\.00/);
+  const low = await run(t, ledgerCsv({time: "0099-05-01T12:00:00Z", cost_usd: "1.00"}), {tz: "UTC"});
+  assert.equal(low.status, 0, low.stderr);
+  assert.match(low.stdout, /0099-05-01/);
 });

@@ -143,17 +143,34 @@ function makeLabels() {
 }
 
 const MAGPIE_TIMEOUT_MS = 180_000;
-const LOCAL_DATE = new Intl.DateTimeFormat("sv-SE");
+function localDate(instant: Date): string {
+  const year = instant.getFullYear();
+  if (year < 1 || year > 9999) throw new Error("Invalid local CSV date");
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return String(year).padStart(4, "0") + "-" + pad(instant.getMonth() + 1) + "-" + pad(instant.getDate());
+}
 
 /**
- * `time` mixes local offsets (`+08:00`) and UTC (`Z`), so the calendar day
- * must be derived from the parsed instant in this machine's zone, never from
- * the first ten characters of the string.
+ * Magpie's CSV writer emits RFC 3339 timestamps with an offset. A missing
+ * or malformed timestamp must invalidate the bill, not add an undated cost
+ * or let JS normalize an impossible Gregorian date into a different day.
+ * The pinned Go writer uses time.RFC3339 at second precision (no leap-second
+ * or fractional-second representation).
  */
-const localDate = (value: string): string | null => {
+function parseMagpieTime(value: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[0] !== value) throw new Error("Invalid CSV time");
+  const [year, month, day] = match.slice(1, 4).map(Number);
+  const days = month === 2
+    ? (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28)
+    : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > days) {
+    throw new Error("Invalid CSV time");
+  }
   const instant = new Date(value);
-  return Number.isNaN(instant.getTime()) ? null : LOCAL_DATE.format(instant);
-};
+  if (!Number.isFinite(instant.getTime())) throw new Error("Invalid CSV time");
+  return instant;
+}
 
 // The CLI's numeric cells are decimal numbers, with exponent notation
 // permitted. Missing optional metrics remain zero; malformed present values
@@ -381,19 +398,19 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         row[name] = cells[index] ?? "";
       }
 
-      const instant = new Date(row.time || "");
-      if (!Number.isNaN(instant.getTime())) {
+      try {
+        const instant = parseMagpieTime(row.time);
+        const date = localDate(instant);
+        // Observed local date bounds, not the gateway's configured calendar
+        // boundaries. Validate time for every row, including rejected attempts.
         if (!fromInstant || instant < fromInstant) {
           fromInstant = instant;
-          from = localDate(row.time);
+          from = date;
         }
         if (!toInstant || instant > toInstant) {
           toInstant = instant;
-          to = localDate(row.time);
+          to = date;
         }
-      }
-
-      try {
         const parsed = parseBillingRow(row);
         if (parsed.rejected) {
           rejectedCalls = checkedSum(rejectedCalls, 1, true);
