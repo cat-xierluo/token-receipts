@@ -1,4 +1,5 @@
 import { request } from "node:http";
+import { parseMagpieBreakdown, renderMagpieBreakdown, type MagpieBreakdown } from "./magpie-breakdown.js";
 
 /** Magpie's date-only ranges include both endpoints in its configured calendar. */
 export interface MagpiePeriod {
@@ -88,13 +89,14 @@ export interface MagpiePeriodReport {
   unpricedCalls: number;
   credits: { amount: number; reportedRecords: number } | null;
   status: "reported" | "partial";
-  partialReasons: ("unread-log" | "unpriced-usage" | "unknown-cache-usage")[];
+  partialReasons: ("unread-log" | "unpriced-usage" | "unknown-cache-usage" | "breakdown-incomplete")[];
+  breakdown?: MagpieBreakdown;
   rowUsageCompleteness: "not-verifiable-from-summary";
   costBasis: "Magpie effective prices; not actual charges or subscription cost";
 }
 
 /** Parse only the whitelisted summary fields; never echo the path, accounts, sessions or credentials. */
-export function parseMagpieSummary(value: unknown, period: MagpiePeriod): MagpiePeriodReport {
+export function parseMagpieSummary(value: unknown, period: MagpiePeriod, breakdown = false): MagpiePeriodReport {
   if (!isObject(value)) return bad("object");
   if (value.period !== period.range) return bad("period mismatch");
   const since = startOfSummary(value.since, period);
@@ -129,7 +131,7 @@ export function parseMagpieSummary(value: unknown, period: MagpiePeriod): Magpie
   }
   if (unpricedCalls > 0) partialReasons.push("unpriced-usage");
   if (cacheUnknownTokens > 0 || cacheUnknownCalls > 0) partialReasons.push("unknown-cache-usage");
-  return {
+  const report: MagpiePeriodReport = {
     source: "magpie-gateway-summary",
     period: period.label,
     range: { from: period.from, through: period.through, since, calendar: "Magpie configured calendar" },
@@ -147,13 +149,21 @@ export function parseMagpieSummary(value: unknown, period: MagpiePeriod): Magpie
     rowUsageCompleteness: "not-verifiable-from-summary",
     costBasis: "Magpie effective prices; not actual charges or subscription cost",
   };
+  if (breakdown) {
+    report.breakdown = parseMagpieBreakdown(value, report);
+    if (report.breakdown.agents.status !== "reported" || report.breakdown.models.status !== "reported") {
+      report.status = "partial";
+      report.partialReasons.push("breakdown-incomplete");
+    }
+  }
+  return report;
 }
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const DEADLINE_MS = 90_000;
 
 /** One local read: no config discovery, redirects, authentication, remote hosts or provider calls. */
-export function readMagpiePeriod(period: MagpiePeriod, port: number): Promise<MagpiePeriodReport> {
+export function readMagpiePeriod(period: MagpiePeriod, port: number, breakdown = false): Promise<MagpiePeriodReport> {
   const validatedPeriod = parseMagpiePeriod(period.label);
   if (validatedPeriod.range !== period.range) throw new Error("Invalid Magpie calendar range.");
   parseMagpiePort(String(port));
@@ -208,7 +218,7 @@ export function readMagpiePeriod(period: MagpiePeriod, port: number): Promise<Ma
           return;
         }
         try {
-          resolve(parseMagpieSummary(data, validatedPeriod));
+          resolve(parseMagpieSummary(data, validatedPeriod, breakdown));
         } catch (error) {
           reject(error);
         }
@@ -234,5 +244,6 @@ export function renderMagpiePeriod(report: MagpiePeriodReport): string {
     ...(report.partialReasons.length ? ["Known gaps: " + report.partialReasons.join(", ")] : []),
     "Per-request missing usage cannot be verified from this summary. Direct agent transcripts are excluded.",
     "Costs are Magpie's effective-price estimates, not actual charges or subscription cost.",
+    ...(report.breakdown ? renderMagpieBreakdown(report.breakdown) : []),
   ].join("\n") + "\n";
 }

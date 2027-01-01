@@ -208,3 +208,173 @@ test("unsupported HTTP, redirect, wrong period, invalid JSON and excessive body 
   assert.equal(f.requests.length, 9);
   assert.ok(f.requests.every(r => r.path === "/v1/magpie/usage?period=2027-01-01..2027-01-31"));
 });
+
+function group(id, calls, input, output, cache_read, cache_write, reasoning, cost, extra = {}) {
+  return { id, calls, input, output, cache_read, cache_write, reasoning, cost, unpriced: 0, ...extra };
+}
+function grouped(range) {
+  return summary(range, {
+    agents: [
+      group("agent-one", 2, 50, 80, 100, 200, 20, 0.5, {
+        name: "private-display-fixture", account: "private-account-fixture",
+      }),
+      group("agent-two", 3, 50, 120, 200, 200, 30, 0.75),
+    ],
+    models: [
+      group("provider-one/auto → general-model @ private-host-fixture", 1, 10, 20, 30, 40, 5, 0.125, {
+        provider: "provider-one", model: "general-model", name: "private-model-display-fixture",
+        host: "private-host-fixture", sub: "private-sub-fixture", asked: "private-asked-fixture",
+        providerKeyId: "private-provider-key-fixture", callerKeyName: "private-caller-key-fixture",
+        account: "private-model-account-fixture", path: "/fictional/private/log",
+      }),
+      group("provider-one/general-model @ other-private-host-fixture", 2, 40, 60, 70, 160, 15, 0.375, {
+        provider: "provider-one", model: "general-model", host: "other-private-host-fixture",
+      }),
+      group("provider-two/general-model", 2, 50, 120, 200, 200, 30, 0.75, {
+        provider: "provider-two", model: "general-model",
+      }),
+    ],
+    // These are not fields of the gateway summary. A client must not
+    // combine them with its totals or silently fall back to direct usage.
+    direct: { calls: 99999, cost: 99999, agents: [{ id: "direct-only-fixture" }] },
+    rows: [{ id: "request-only-fixture" }],
+  });
+}
+const breakdownArgs = (period, port, format = "json") => [...args(period, port, format), "--breakdown"];
+
+test("opt-in breakdown uses one gateway summary and separates same model across providers", async t => {
+  const f = await fixture(t, (req, res) => json(res, grouped(queriedRange(req))));
+  const ordinary = JSON.parse((await run(f, args("2027-01", f.port))).stdout);
+  assert.ok(!Object.hasOwn(ordinary, "breakdown"));
+  const got = JSON.parse((await run(f, breakdownArgs("2027-01", f.port))).stdout);
+  const { breakdown, ...totals } = got;
+  assert.deepEqual(totals, ordinary);
+  assert.equal(breakdown.agents.status, "reported");
+  assert.equal(breakdown.models.status, "reported");
+  assert.equal(breakdown.models.sourceGroups, 3);
+  assert.equal(breakdown.models.rows.length, 2);
+  const byProvider = new Map(breakdown.models.rows.map(row => [row.provider, row]));
+  assert.deepEqual(byProvider.get("provider-one"), {
+    provider: "provider-one", model: "general-model",
+    calls: 3, inputTokens: 50, outputTokens: 80, cacheReadTokens: 100,
+    cacheWriteTokens: 200, reasoningTokens: 20, reportedTokens: 430,
+    pricedSubtotalUsd: 0.5, unpricedCalls: 0,
+  });
+  assert.equal(byProvider.get("provider-two").model, "general-model");
+  assert.equal(byProvider.get("provider-two").reportedTokens, 570);
+  assert.equal(byProvider.get("provider-two").pricedSubtotalUsd, 0.75);
+  assert.deepEqual(breakdown.agents.rows.map(row => row.agent).sort(), ["agent-one", "agent-two"]);
+  assert.equal(got.pricedSubtotalUsd, 1.25);
+  assert.equal(got.requests.total, 5);
+  assert.doesNotMatch(JSON.stringify(got), /private-[a-z-]*fixture|direct-only-fixture|request-only-fixture|99999/);
+  const text = (await run(f, breakdownArgs("2027-01", f.port, "console"))).stdout;
+  assert.match(text, /separate views.*do not add them together/);
+  assert.match(text, /provider-one \/ general-model/);
+  assert.match(text, /provider-two \/ general-model/);
+  assert.doesNotMatch(text, /private-[a-z-]*fixture|direct-only-fixture|99999/);
+  assert.equal(f.requests.length, 3);
+  assert.ok(f.requests.every(r => r.path === "/v1/magpie/usage?period=2027-01-01..2027-01-31" &&
+    r.method === "GET" && r.authorization === undefined));
+});
+
+test("missing, empty and malformed breakdown sections do not become zero usage", async t => {
+  const f = await fixture(t, (req, res) => json(res, summary(queriedRange(req), {
+    models: [],
+  })));
+  const normal = JSON.parse((await run(f, args("2027-01", f.port))).stdout);
+  assert.equal(normal.status, "reported");
+  assert.ok(!Object.hasOwn(normal, "breakdown"));
+  const got = JSON.parse((await run(f, breakdownArgs("2027-01", f.port), 2)).stdout);
+  assert.equal(got.status, "partial");
+  assert.deepEqual(got.partialReasons, ["breakdown-incomplete"]);
+  assert.equal(got.requests.total, 5);
+  assert.equal(got.pricedSubtotalUsd, 1.25);
+  assert.deepEqual(got.breakdown.agents, { status: "unavailable", reasons: ["missing-section"] });
+  assert.equal(got.breakdown.models.status, "partial");
+  assert.deepEqual(got.breakdown.models.reasons, ["summary-mismatch"]);
+  const period = parseMagpiePeriod("2027-01");
+  const bad = parseMagpieSummary(summary(period.range, { agents: null, models: "not an array" }), period, true);
+  assert.deepEqual(bad.breakdown.agents, { status: "unavailable", reasons: ["invalid-section"] });
+  assert.deepEqual(bad.breakdown.models, { status: "unavailable", reasons: ["invalid-section"] });
+  assert.equal(f.requests.length, 2);
+});
+
+test("duplicate groups, invalid counts and unsafe labels are withheld without exposing private fields", async t => {
+  const f = await fixture(t, (req, res) => json(res, summary(queriedRange(req), {
+    agents: [
+      group("duplicate-agent", 1, 1, 1, 1, 1, 1, 1),
+      group("duplicate-agent", 2, 1, 1, 1, 1, 1, 1),
+      group("bad-agent", "1", 1, 1, 1, 1, 1, 1),
+      group("fictional@example.invalid", 1, 1, 1, 1, 1, 1, 1),
+      group("good-agent", 1, 1, 1, 1, 1, 1, 1),
+    ],
+    models: [
+      group("group-one", 1, 1, 1, 1, 1, 1, 1, {
+        provider: "192.0.2.1", model: "public-model",
+      }),
+      group("group-two", 1, 1, 1, 1, 1, 1, 1, {
+        provider: "model-provider", model: "accounts/private-account-fixture/models/name",
+      }),
+      group("group-three", 1, 1, 1, 1, 1, 1, 1, {
+        provider: "private-key-fixture", model: "public-model",
+      }),
+      group("group-four", 1, 1, 1, 1, 1, 1, 1, {
+        provider: "model-provider", model: "openai/gpt-5.5", providerKeyId: "private-key-fixture",
+      }),
+      group("group-five", 1, Number.MAX_SAFE_INTEGER, 1, 1, 1, 1, 1, {
+        provider: "model-provider", model: "overflow-model",
+      }),
+    ],
+  })));
+  const r = JSON.parse((await run(f, breakdownArgs("2027-01", f.port), 2)).stdout);
+  assert.equal(r.pricedSubtotalUsd, 1.25);
+  assert.equal(r.breakdown.agents.status, "partial");
+  assert.equal(r.breakdown.agents.invalidGroups, 3);
+  assert.equal(r.breakdown.agents.redactedGroups, 1);
+  assert.deepEqual(r.breakdown.agents.rows.map(row => row.agent), ["good-agent"]);
+  assert.equal(r.breakdown.models.status, "partial");
+  assert.equal(r.breakdown.models.invalidGroups, 1);
+  assert.equal(r.breakdown.models.redactedGroups, 3);
+  assert.deepEqual(r.breakdown.models.rows.map(row => row.model), ["openai/gpt-5.5"]);
+  assert.doesNotMatch(JSON.stringify(r), /duplicate-agent|bad-agent|fictional@example.invalid|192\.0\.2\.1|private-[a-z-]*fixture|overflow-model|"id"|"host"|"account"/);
+  assert.equal(f.requests.length, 1);
+});
+
+test("breakdown group and display bounds stay explicit; empty zero summaries are not invented", () => {
+  const p = parseMagpiePeriod("2027-01");
+  const zero = {
+    period: p.range, since: p.from + "T00:00:00Z", calls: 0, errors: 0,
+    input: 0, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, cost: 0, unpriced: 0,
+  };
+  const empty = parseMagpieSummary({ ...zero, agents: [], models: [] }, p, true);
+  assert.equal(empty.status, "reported");
+  assert.deepEqual(empty.breakdown.agents.rows, []);
+  const many = Array.from({ length: 101 }, (_, i) => group("agent-" + i, 0, 0, 0, 0, 0, 0, 0));
+  const bounded = parseMagpieSummary({
+    ...zero, agents: many, models: Array.from({ length: 1001 }, (_, i) => ({ id: "unneeded-" + i })),
+  }, p, true);
+  assert.equal(bounded.status, "partial");
+  assert.equal(bounded.breakdown.agents.rows.length, 100);
+  assert.equal(bounded.breakdown.agents.omittedRows, 1);
+  assert.deepEqual(bounded.breakdown.agents.reasons, ["row-limit"]);
+  assert.deepEqual(bounded.breakdown.models, { status: "unavailable", reasons: ["group-limit"] });
+});
+
+test("group unpriced records may exceed final request count; a cost-only discrepancy cannot replace the root subtotal", () => {
+  const period = parseMagpiePeriod("2027-01");
+  const agent = group("agent-one", 5, 100, 200, 300, 400, 50, 1.25, { unpriced: 7 });
+  const model = group("provider-one/general-model", 5, 100, 200, 300, 400, 50, 1.25, {
+    provider: "provider-one", model: "general-model", unpriced: 7,
+  });
+  const base = summary(period.range, { unpriced: 7, agents: [agent], models: [model] });
+  const known = parseMagpieSummary(base, period, true);
+  assert.equal(known.breakdown.models.status, "reported");
+  assert.deepEqual(known.partialReasons, ["unpriced-usage"]);
+  assert.equal(known.breakdown.models.rows[0].unpricedCalls, 7);
+  assert.equal(known.breakdown.models.rows[0].calls, 5);
+  const mismatch = parseMagpieSummary({ ...base, models: [{ ...model, cost: 0.75 }] }, period, true);
+  assert.equal(mismatch.pricedSubtotalUsd, 1.25);
+  assert.equal(mismatch.breakdown.models.status, "partial");
+  assert.deepEqual(mismatch.breakdown.models.reasons, ["summary-mismatch"]);
+  assert.deepEqual(mismatch.partialReasons, ["unpriced-usage", "breakdown-incomplete"]);
+});
