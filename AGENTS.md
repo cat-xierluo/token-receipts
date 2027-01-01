@@ -2,7 +2,13 @@
 
 ## 项目概述
 
-**token-receipts** — NPM 包，为 AI 编程会话生成热敏打印机风格收据。支持多模型（Codex/DeepSeek/GLM/MiniMax/OpenAI/Qwen/Kimi），直接从 transcript JSONL 读取 token 用量，集成 Codex SessionEnd hook 自动生成。
+**token-receipts** — NPM 包，为 Magpie 用量和 AI 编程会话生成热敏打印机风格收据。Magpie 的明确日/月摘要与原有会话日志工作流独立，支持多模型用量展示。
+
+## Magpie 用量入口
+
+Magpie 用户优先使用 `magpie-period YYYY-MM-DD|YYYY-MM`：读取固定本机网关返回的日历摘要，不扫描原始会话、不安装 hook、不自动打印。费用使用 Magpie 已报告的有效价格估算，未计价/未知及套餐积分保持独立，不能把该网关摘要与 `magpie` 的混合来源 CSV 报告相加。旧 `generate` / `daily` / `monthly` / `setup` 保留会话日志工作流，不自动切换来源。
+
+`src/commands/magpie-period.ts` 与 `src/core/magpie-period*.ts`、`src/core/magpie-breakdown.ts` 负责可信的范围、报告和展示。参见 [Magpie 日/月账单说明](docs/MAGPIE-PERIOD.md)。修改相关逻辑后，在锁定依赖的隔离检出中进行 `npm run build` 和 `node --test test/magpie-period.test.mjs`；只使用合成网关，不读取用户真实账单。`--output html --out` 仅新建明确路径，不覆盖文件。
 
 ## 开发命令
 

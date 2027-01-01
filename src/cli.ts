@@ -7,6 +7,7 @@ import { MonthlyCommand } from "./commands/monthly.js";
 import { ConfigCommand } from "./commands/config.js";
 import { SetupCommand } from "./commands/setup.js";
 import { MagpieCommand } from "./commands/magpie.js";
+import { MagpiePeriodCommand } from "./commands/magpie-period.js";
 import { PrintImageCommand } from "./commands/print-image.js";
 
 const program = new Command();
@@ -14,7 +15,7 @@ let closeBluetoothProcess = false;
 
 program
   .name("token-receipts")
-  .description("Generate thermal-style receipts for your Claude Code usage")
+  .description("Generate thermal-style usage receipts for Magpie and AI coding sessions")
   .version("1.0.0");
 
 // Generate command
@@ -119,6 +120,18 @@ program
       open: options.open,
       out: options.out,
     });
+  });
+
+// Explicit local Magpie gateway calendar summary
+program
+  .command("magpie-period <period>")
+  .description("Read a local Magpie gateway summary for YYYY-MM-DD or YYYY-MM")
+  .option("--port <port>", "Local Magpie gateway port", "3425")
+  .option("-o, --output <format>", "Output format: console, json or html", "console")
+  .option("--out <file>", "Save HTML to a new .html file (never overwrite)")
+  .option("--breakdown", "Include gateway usage by agent and provider/model")
+  .action(async (period: string, options: { port: string; output: string; breakdown?: boolean; out?: string }) => {
+    await new MagpiePeriodCommand().execute(period, options);
   });
 
 // Print an arbitrary image to the thermal printer
