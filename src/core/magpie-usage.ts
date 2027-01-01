@@ -11,9 +11,13 @@ import { createInterface } from "node:readline";
 import { parseCsvLine } from "../utils/csv.js";
 
 export type MagpieSpan = "today" | "7d" | "30d";
+export type MagpieSource = "gateway" | "direct" | "reported" | "unknown";
+export type MagpieModelBasis = "served" | "recorded" | "requested" | "unknown";
 
 export interface MagpieModelUsage {
+  provider: string | null; // provider label from CSV, not host/session metadata
   model: string;
+  modelBasis: MagpieModelBasis;
   calls: number;
   inputTokens: number;
   outputTokens: number;
@@ -43,6 +47,11 @@ export interface MagpieAgentUsage {
   models: MagpieModelUsage[];
 }
 
+export interface MagpieSourceUsage extends UsageAccumulator {
+  source: MagpieSource;
+  handedOnAttempts: number;
+}
+
 export interface MagpieBill {
   span: MagpieSpan;
   from: string | null;
@@ -65,7 +74,72 @@ export interface MagpieBill {
   rejectedCalls: number;
   unknownOutcomeCalls: number;
   legacyOutcomeColumns: boolean;
+  sourceColumnPresent: boolean;
+  sources: MagpieSourceUsage[];
   agents: MagpieAgentUsage[];
+}
+
+const sourceOrder: MagpieSource[] = ["gateway", "direct", "reported", "unknown"];
+
+// The current ledger CSV uses these wire values. A missing column is not
+// the same thing as an explicitly empty gateway source cell.
+const sourceOf = (value: string | undefined): MagpieSource =>
+  value === "" ? "gateway"
+  : value === "log" ? "direct"
+  : value === "reported" ? "reported"
+  : "unknown";
+
+const nonblank = (value: string | undefined): string | null =>
+  value !== undefined && value.trim() !== "" ? value : null;
+
+type LabelKind = "Agent" | "供应商" | "型号";
+
+// Only documented public model namespaces may contain one slash in a
+// displayed identifier; all other relative paths get a neutral label.
+// OpenRouter model author/slug examples and Magpie's models/gemini names.
+const publicModelNamespaces = new Set(["models", "openai", "anthropic", "google", "meta-llama", "deepseek"]);
+const safeModelNamespace = (raw: string): boolean => {
+  if (!raw.includes("/")) return true;
+  const parts = raw.split("/");
+  return parts.length === 2 && publicModelNamespaces.has(parts[0].toLowerCase())
+    && /^[\p{L}\p{N}]/u.test(parts[1]);
+};
+
+// Keep exact raw grouping keys in memory. Render bounded identifier labels,
+// replacing endpoint, account, control and credential-shaped text with a
+// neutral display name that preserves distinct grouping.
+function makeLabels() {
+  const counters: Record<LabelKind, number> = { Agent: 0, "供应商": 0, "型号": 0 };
+  const hidden = new Map<string, string>();
+  const safeChars: Record<LabelKind, RegExp> = {
+    Agent: /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._+-]*$/u,
+    "供应商": /^[\p{L}\p{N}][\p{L}\p{N}\p{M}._-]*$/u,
+    "型号": /^[\p{L}\p{N}@][\p{L}\p{N}\p{M} ._:/@+\-[\]]*$/u,
+  };
+  const max: Record<LabelKind, number> = { Agent: 36, "供应商": 34, "型号": 48 };
+  return (kind: LabelKind, raw: string): string => {
+    const key = JSON.stringify([kind, raw]);
+    const prior = hidden.get(key);
+    if (prior) return prior;
+    const sensitive = raw.length > 256 || /:\/\/|(?:^|[\/: ._-])(?:sk[-_]|(?:api[-_]?key|access[-_]?token|key|token|secret|password|credential|account)(?:[-_:. ]|$)|bearer[ _-]|ghp_|xox[bp]-)|\S+@\S+\.\S+|^(?:[A-Za-z]:|[.~/\\])|(?:^|\/)\.\.?\//i.test(raw)
+      || /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d+)?(?:\/|$)/.test(raw)
+      || /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/|$)/.test(raw)
+      || /(?:^|\/)(?:Users|home|tmp|private|var|etc|mnt|workspace)\//i.test(raw)
+      || /\.(?:jsonl?|ya?ml|toml|env|pem|key|cert|docx|pdf|txt|log|sqlite|db)$/i.test(raw)
+      || /^[a-f0-9]{24,}$/i.test(raw)
+      || (kind === "供应商" && raw === "未知供应商")
+      || (kind === "型号" && raw === "未知型号")
+      || (kind === "Agent" && raw === "未知 Agent")
+      || (kind === "型号" && !safeModelNamespace(raw))
+      || !safeChars[kind].test(raw);
+    const points = sensitive ? [] : Array.from(raw);
+    if (!sensitive && points.length <= max[kind]) return raw;
+    const suffix = "#" + ++counters[kind];
+    const label = sensitive ? kind + suffix + "（隐藏）"
+      : points.slice(0, Math.max(1, max[kind] - suffix.length - 1)).join("") + "…" + suffix;
+    hidden.set(key, label);
+    return label;
+  };
 }
 
 const MAGPIE_TIMEOUT_MS = 180_000;
@@ -217,8 +291,10 @@ const finalizeAgent = (
 export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
   return new Promise<MagpieBill>((resolve, reject) => {
     const totals = emptyAccumulator();
-    const agents = new Map<string, UsageAccumulator>();
-    const modelsByAgent = new Map<string, Map<string, MagpieModelUsage>>();
+    const agents = new Map<string | null, UsageAccumulator>();
+    const modelsByAgent = new Map<string | null, Map<string, MagpieModelUsage>>();
+    const sourceBuckets = new Map<MagpieSource, MagpieSourceUsage>();
+    const safeLabel = makeLabels();
     let failedCalls = 0;
     let canceledCalls = 0;
     let retriedCalls = 0;
@@ -226,6 +302,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
     let rejectedCalls = 0;
     let unknownOutcomeCalls = 0;
     let legacyOutcomeColumns = false;
+    let sourceColumnPresent = false;
     let header: string[] | null = null;
     let columnIndex: Record<string, number> = {};
     let from: string | null = null;
@@ -288,6 +365,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         legacyOutcomeColumns = !["status", "error", "handed_on", "rejected", "tries", "error_type"].every(
           (column) => header?.includes(column),
         );
+        sourceColumnPresent = header.includes("source");
         columnIndex = Object.fromEntries(
           cells.map((name, index) => [name, index]),
         );
@@ -336,24 +414,42 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         }
         addRow(totals, parsed.usage);
 
-        const agentName = row.agent || "unknown";
-        const agent = agents.get(agentName) ?? emptyAccumulator();
-        addRow(agent, parsed.usage);
-        agents.set(agentName, agent);
+        const source = sourceOf(row.source);
+        const bucket = sourceBuckets.get(source) ?? {
+          source,
+          ...emptyAccumulator(),
+          handedOnAttempts: 0,
+        };
+        addRow(bucket, parsed.usage);
+        if (parsed.handedOn) bucket.handedOnAttempts = checkedSum(bucket.handedOnAttempts, 1, true);
+        sourceBuckets.set(source, bucket);
 
-        const modelName =
-          row.served_model || row.model || row.requested_model || "unknown";
-        const modelMap =
-          modelsByAgent.get(agentName) ?? new Map<string, MagpieModelUsage>();
-        const model =
-          modelMap.get(modelName) ??
-          ({
-            model: modelName,
-            ...emptyAccumulator(),
-          } satisfies MagpieModelUsage);
+        const agentKey = nonblank(row.agent);
+        const agent = agents.get(agentKey) ?? emptyAccumulator();
+        addRow(agent, parsed.usage);
+        agents.set(agentKey, agent);
+
+        // A session's login/account metadata does not establish its billing
+        // provider. The CSV's actual provider field is the grouping key.
+        const providerRaw = nonblank(row.provider);
+        const providerKey = providerRaw === "session-unknown" ? null : providerRaw;
+        const served = nonblank(row.served_model);
+        const recorded = nonblank(row.model);
+        const requested = nonblank(row.requested_model);
+        const modelName = served ?? recorded ?? requested;
+        const basis: MagpieModelBasis = served !== null ? "served"
+          : recorded !== null ? "recorded" : requested !== null ? "requested" : "unknown";
+        const modelKey = JSON.stringify([providerKey, basis, modelName]);
+        const modelMap = modelsByAgent.get(agentKey) ?? new Map<string, MagpieModelUsage>();
+        const model = modelMap.get(modelKey) ?? {
+          provider: providerKey === null ? null : safeLabel("供应商", providerKey),
+          model: modelName === null ? "未知型号" : safeLabel("型号", modelName),
+          modelBasis: basis,
+          ...emptyAccumulator(),
+        };
         addRow(model, parsed.usage);
-        modelMap.set(modelName, model);
-        modelsByAgent.set(agentName, modelMap);
+        modelMap.set(modelKey, model);
+        modelsByAgent.set(agentKey, modelMap);
       } catch {
         // Never render a partial or fabricated bill when any record is invalid.
         invalid = true;
@@ -377,7 +473,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
       const agentRows = [...agents.entries()]
         .map(([agent, accumulator]) =>
           finalizeAgent(
-            agent,
+            agent === null ? "未知 Agent" : safeLabel("Agent", agent),
             accumulator,
             modelsByAgent.get(agent) ?? new Map(),
           ),
@@ -406,6 +502,8 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         rejectedCalls,
         unknownOutcomeCalls,
         legacyOutcomeColumns,
+        sourceColumnPresent,
+        sources: sourceOrder.flatMap(source => { const bucket = sourceBuckets.get(source); return bucket ? [bucket] : []; }),
         agents: agentRows,
       });
     });

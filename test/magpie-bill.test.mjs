@@ -97,7 +97,7 @@ test("Magpie outcome rows keep known amounts for attempts, failed and canceled f
     {route_id:"1",model:"second",status:"429",error:"true",handed_on:"true",input_tokens:"2",output_tokens:"1"},
     {route_id:"2",model:"failed",status:"502",error:"true",cost_usd:"0.40",input_tokens:"4",output_tokens:"2",provider_key_name:"fictional-key-hidden",provider_account:"fictional-account-hidden",error_message:"fictional-error-hidden"},
     {route_id:"3",model:"canceled",status:"499",error:"false",error_type:"agent_canceled",cost_usd:"0.10",input_tokens:"2",output_tokens:"1"},
-    {model:"session-error",status:"0",error:"true",source:"session",cost_usd:"0.05",input_tokens:"1"},
+    {model:"session-error",status:"0",error:"true",source:"log",cost_usd:"0.05",input_tokens:"1"},
     {model:"locally-rejected",provider:"",status:"403",error:"true",rejected:"true"},
     {model:"explicit-zero",cost_usd:"0",input_tokens:"1",output_tokens:"2"},
     {model:"plan-only",credits:"2.25",input_tokens:"3"},
@@ -222,4 +222,126 @@ test("larger known amounts retain wire precision without adding unnecessary zero
   assert.match(result.stdout,/API 总费用\s+\$3\.734567\b/);
   assert.match(result.stdout,/six-digits\s+\$1\.234567\b/);
   assert.match(result.stdout,/two-digits\s+\$2\.50\b/);
+});
+
+test("current CSV separates source subtotals, counts final requests, and distinguishes billed providers", async t => {
+  const csv = ledgerCsv(
+    {route_id:"1",source:"",provider:"vendor-a",requested_model:"alias-hidden",model:"wire-a",served_model:"shared-model",tries:"2",cost_usd:"0.100000",input_tokens:"10"},
+    {route_id:"1",source:"",provider:"vendor-b",model:"wire-b",served_model:"shared-model",handed_on:"true",status:"429",error:"true",cost_usd:"0.200000",input_tokens:"2"},
+    {source:"log",provider:"session-unknown",session_provider:"session-metadata-not-biller",model:"direct-model",status:"0",error:"false",cost_usd:"0.000001"},
+    {source:"reported",provider:"vendor-b",model:"wire-reported",served_model:"shared-model",cost_usd:"0.300000"},
+    {source:"future-source-not-classified",provider:"",served_model:"shared-model",cost_usd:"0"},
+    {source:"session",provider:"vendor-c",served_model:"shared-model",cost_usd:""},
+    {source:"",provider:"",status:"403",error:"true",rejected:"true"},
+  );
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const result = await run(t, csv, {format});
+    assert.equal(result.status, 0, result.stderr);
+    const output = receiptText(result,format);
+    assert.match(output,/API 已计价小计\s+\$0\.600001\b/);
+    assert.match(output,/请求数\s+5\b/);
+    assert.match(output,/转交尝试\s+1\b/);
+    assert.match(output,/本地拒绝\s+1\b/);
+    assert.match(output,/网关\s+请求 1 · 记录 2 · \$0\.30 · 转交尝试 1\b/);
+    assert.match(output,/Agent 直连\s+请求 1 · 记录 1 · \$0\.000001\b/);
+    assert.match(output,/上报\s+请求 1 · 记录 1 · \$0\.30\b/);
+    assert.match(output,/来源未知\s+请求 2 · 记录 2 · \$0\.00 \+ 1 条未计价/);
+    assert.match(output,/vendor-a · shared-model\s+\$0\.10\b/);
+    assert.match(output,/vendor-b · shared-model\s+\$0\.50\b/);
+    assert.match(output,/未知供应商 · \[记录型号\] direct-model\s+\$0\.000001\b/);
+    assert.match(output,/未知供应商 · shared-model\s+\$0\.00\b/);
+    assert.match(output,/vendor-c · shared-model\s+未计价/);
+    assert.match(output,/不与单独网关账单相加/);
+    assert.match(output,/缓存计量完整性无法核实/);
+    assert.doesNotMatch(output,/session-metadata-not-biller|session-unknown|alias-hidden|wire-a|future-source-not-classified/);
+  }
+});
+
+test("legacy CSV without source and provider stays unknown rather than inferring gateway", async t => {
+  const result = await run(t, head + "\n" + row("0.50") + "\n");
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/来源未知\s+请求 1 · 记录 1 · \$0\.50\b/);
+  assert.match(result.stdout,/旧版 CSV 未提供来源字段/);
+  assert.match(result.stdout,/未知供应商 · \[记录型号\] synthetic-model\s+\$0\.50\b/);
+  assert.doesNotMatch(result.stdout,/网关\s+请求|Agent 直连\s+请求/);
+});
+
+test("served and fallback model identity do not merge even at the same priced provider", async t => {
+  const result = await run(t, ledgerCsv(
+    {provider:"vendor",model:"same",served_model:"same",cost_usd:"0.10"},
+    {provider:"vendor",model:"same",served_model:"",cost_usd:"0.20"},
+    {provider:"vendor",model:"",requested_model:"same",cost_usd:"0.30"},
+  ));
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/API 总费用\s+\$0\.60\b/);
+  assert.match(result.stdout,/vendor · same\s+\$0\.10\b/);
+  assert.match(result.stdout,/vendor · \[记录型号\] same\s+\$0\.20\b/);
+  assert.match(result.stdout,/vendor · \[请求型号\] same\s+\$0\.30\b/);
+});
+
+test("URL/account/key-shaped labels are hidden without merging distinct provider buckets", async t => {
+  const csv = ledgerCsv(
+    {agent:"fixture-agent",provider:"https://fictional-provider-hidden.invalid/path",served_model:"fixture-model",cost_usd:"0.20",host:"https://fictional-host-hidden.invalid",provider_account:"fictional-account-hidden@example.invalid",provider_key_id:"fictional-key-id-hidden",provider_key_name:"fictional-key-name-hidden"},
+    {agent:"fixture-agent",provider:"fixture-user-hidden@example.invalid",served_model:"fixture-model",cost_usd:"0.30"},
+    {agent:"https://fictional-agent-hidden.invalid",provider:"sk-fictional-key-hidden",served_model:"fixture-model-hidden@example.invalid",cost_usd:"0.40"},
+  );
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const result = await run(t,csv,{format});
+    assert.equal(result.status,0,result.stderr);
+    const output = receiptText(result,format);
+    assert.match(output,/API 总费用\s+\$0\.90\b/);
+    const first = output.match(/供应商#(\d+)（隐藏） · fixture-model\s+\$0\.20\b/);
+    const second = output.match(/供应商#(\d+)（隐藏） · fixture-model\s+\$0\.30\b/);
+    assert.ok(first && second);
+    assert.notEqual(first[1],second[1]);
+    assert.match(output,/供应商#\d+（隐藏） · 型号#\d+（隐藏）\s+\$0\.40\b/);
+    assert.match(output,/Agent#\d+（隐藏）/);
+    assert.doesNotMatch(output,/fictional-(?:provider|host|account|key|agent)-hidden|fixture-user-hidden|fixture-model-hidden/);
+  }
+});
+
+
+test("bounded labels keep normal model namespaces and hide control/path labels without losing group identity", async t => {
+  const prefix = "vendor-" + "x".repeat(50);
+  const csv = ledgerCsv(
+    {agent:"fixture",provider:prefix+"A-hidden-tail",served_model:"openai/gpt-fixture-v2",cost_usd:"0.21"},
+    {agent:"fixture",provider:prefix+"B-hidden-tail",served_model:"openai/gpt-fixture-v2",cost_usd:"0.22"},
+    {agent:"\x1b[31mcontrol-agent-hidden",provider:"api.fixture-endpoint-hidden.invalid",served_model:"C:/fixtures/path-model-hidden/receipt.json",cost_usd:"0.03"},
+  );
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const result = await run(t,csv,{format});
+    assert.equal(result.status,0,result.stderr);
+    const output = receiptText(result,format);
+    assert.match(output,/API 总费用\s+\$0\.46\b/);
+    const first = output.match(/vendor-x+…#(\d+) · openai\/gpt-fixture-v2\s+\$0\.21\b/);
+    const second = output.match(/vendor-x+…#(\d+) · openai\/gpt-fixture-v2\s+\$0\.22\b/);
+    assert.ok(first && second);
+    assert.notEqual(first[1],second[1]);
+    assert.match(output,/供应商#\d+（隐藏） · 型号#\d+（隐藏）\s+\$0\.03\b/);
+    assert.match(output,/Agent#\d+（隐藏）/);
+    assert.doesNotMatch(output,/A-hidden-tail|B-hidden-tail|control-agent-hidden|fixture-endpoint-hidden|path-model-hidden/);
+  }
+});
+
+test("relative nested paths and embedded credential-shaped identifiers are masked", async t => {
+  const csv = ledgerCsv(
+    {provider:"relay-sk-credential-marker-hidden",served_model:"work/client/notes",cost_usd:"0.10"},
+    {provider:"vendor",served_model:"openai/customer/nested-notes",cost_usd:"0.20"},
+    {agent:"case-account-marker-hidden",provider:"vendor",served_model:"model-token-marker-hidden",cost_usd:"0.30"},
+    {provider:"vendor",served_model:"relative-folder/notes",cost_usd:"0.40"},
+    {provider:"vendor",served_model:"openai/gpt-fixture-v3",cost_usd:"0.50"},
+  );
+  for (const format of ["console", ...(process.platform === "darwin" ? [] : ["html"])]) {
+    const result = await run(t,csv,{format});
+    assert.equal(result.status,0,result.stderr);
+    const output = receiptText(result,format);
+    assert.match(output,/API 总费用\s+\$1\.50\b/);
+    assert.match(output,/供应商#\d+（隐藏） · 型号#\d+（隐藏）\s+\$0\.10\b/);
+    assert.match(output,/vendor · 型号#\d+（隐藏）\s+\$0\.20\b/);
+    assert.match(output,/vendor · 型号#\d+（隐藏）\s+\$0\.30\b/);
+    assert.match(output,/vendor · 型号#\d+（隐藏）\s+\$0\.40\b/);
+    assert.match(output,/vendor · openai\/gpt-fixture-v3\s+\$0\.50\b/);
+    assert.match(output,/Agent#\d+（隐藏）/);
+    assert.doesNotMatch(output,/credential-marker-hidden|work\/client\/notes|openai\/customer\/nested-notes|account-marker-hidden|token-marker-hidden|relative-folder\/notes/);
+  }
 });
