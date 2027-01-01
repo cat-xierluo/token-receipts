@@ -4,7 +4,7 @@ import boxen from "boxen";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
   fetchMagpieBill,
@@ -23,6 +23,22 @@ const execFileAsync = promisify(execFile);
 
 const SPANS: MagpieSpan[] = ["today", "7d", "30d"];
 const FORMATS = ["console", "html", "bt"];
+
+/** Save each receipt under a new name, even during concurrent same-minute exports. */
+function writeUniqueReceipt(directory: string, stem: string, html: string): string {
+  for (let sequence = 1; sequence <= 10_000; sequence += 1) {
+    const name = sequence === 1 ? `${stem}.html` : `${stem}-${sequence}.html`;
+    const path = join(directory, name);
+    try {
+      writeFileSync(path, html, { encoding: "utf-8", flag: "wx", mode: 0o600 });
+      return path;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  throw new Error("Too many receipts with the same timestamp in the output directory.");
+}
+
 
 export interface MagpieOptions {
   span?: string;
@@ -103,23 +119,28 @@ export class MagpieCommand {
     const now = new Date();
     const pad = (value: number): string => String(value).padStart(2, "0");
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-    const fileName = `magpie-bill-${span}-${stamp}.html`;
+    const stem = `magpie-bill-${span}-${stamp}`;
 
     const projectDir = outDir
       ? resolve(outDir)
       : join(homedir(), ".token-receipts", "magpie");
     mkdirSync(projectDir, { recursive: true });
-    const projectPath = join(projectDir, fileName);
-    writeFileSync(projectPath, html, "utf-8");
+    const projectPath = writeUniqueReceipt(projectDir, stem, html);
 
     let savedPath = projectPath;
     const downloads = join(homedir(), "Downloads");
     if (!outDir && existsSync(downloads)) {
-      savedPath = join(downloads, fileName);
-      writeFileSync(savedPath, html, "utf-8");
+      try {
+        savedPath = writeUniqueReceipt(downloads, basename(projectPath, ".html"), html);
+      } catch (error) {
+        console.warn(chalk.yellow(`  Downloads copy failed (primary receipt retained): ${(error as Error).message}`));
+      }
     }
 
-    console.log(chalk.green(`  HTML: ${savedPath}`));
+    console.log(chalk.green(`  HTML: ${projectPath}`));
+    if (savedPath !== projectPath) {
+      console.log(chalk.green(`  Downloads copy: ${savedPath}`));
+    }
     if (open) {
       if (process.platform === "darwin") {
         await execFileAsync("open", [savedPath]);
