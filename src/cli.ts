@@ -4,6 +4,7 @@ import { Command, Option } from "commander";
 import { GenerateCommand } from "./commands/generate.js";
 import { DailyCommand } from "./commands/daily.js";
 import { MonthlyCommand } from "./commands/monthly.js";
+import { PeriodCommand, type PeriodOptions } from "./commands/period.js";
 import { ConfigCommand } from "./commands/config.js";
 import { SetupCommand } from "./commands/setup.js";
 import { MagpieCommand } from "./commands/magpie.js";
@@ -77,6 +78,19 @@ program
     closeBluetoothProcess = outputs.includes("bt");
     await command.execute({ ...options, output: outputs });
   });
+
+// Explicit-root period estimate
+program.command("period <period>")
+  .description("Estimate attributed day/month usage from explicit transcript roots (no default scan)")
+  .requiredOption("--time-zone <zone>", "Explicit IANA time zone")
+  .option("--root <provider=directory>", "Repeat explicit claude=/absolute/path or codex=/absolute/path", (value: string, previous: string[]) => [...previous, value], [])
+  .addOption(new Option("--output <format>", "Write estimate to stdout").choices(["console", "json", "html"]).default("console"))
+  .option("--max-entries <n>", "Maximum filesystem entries inspected", "10000")
+  .option("--max-files <n>", "Maximum regular JSONL candidates inspected", "1000")
+  .option("--max-depth <n>", "Maximum directory depth from each root", "12")
+  .option("--max-file-bytes <n>", "Maximum bytes per file", "16777216")
+  .option("--max-total-bytes <n>", "Maximum bytes read per scan", "67108864")
+  .action(async (period: string, options: PeriodOptions) => { await new PeriodCommand().execute(period, options); });
 
 // Config command
 program
