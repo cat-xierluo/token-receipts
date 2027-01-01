@@ -7,6 +7,7 @@ import { MonthlyCommand } from "./commands/monthly.js";
 import { ConfigCommand } from "./commands/config.js";
 import { SetupCommand } from "./commands/setup.js";
 import { MagpieCommand } from "./commands/magpie.js";
+import { MagpiePeriodCommand } from "./commands/magpie-period.js";
 import { PrintImageCommand } from "./commands/print-image.js";
 
 const program = new Command();
@@ -119,6 +120,16 @@ program
       open: options.open,
       out: options.out,
     });
+  });
+
+// Explicit local Magpie gateway calendar summary
+program
+  .command("magpie-period <period>")
+  .description("Read a local Magpie gateway summary for YYYY-MM-DD or YYYY-MM")
+  .option("--port <port>", "Local Magpie gateway port", "3425")
+  .option("-o, --output <format>", "Output format: console or json", "console")
+  .action(async (period: string, options: { port: string; output: string }) => {
+    await new MagpiePeriodCommand().execute(period, options);
   });
 
 // Print an arbitrary image to the thermal printer
