@@ -413,3 +413,55 @@ test("valid leap date, explicit zero offsets and Gregorian year padding stay acc
   assert.equal(low.status, 0, low.stderr);
   assert.match(low.stdout, /0099-05-01/);
 });
+
+test("legacy missing token columns are not reported as known zero", async t => {
+  const csv = "time,agent,model,cost_usd\n2026-01-01T00:00:00Z,fixture,m,1.00\n";
+  for (const format of ["console", "html"]) {
+    const result = await run(t, csv, {format});
+    assert.equal(result.status, 0, result.stderr);
+    const output = receiptText(result, format);
+    assert.match(output, /API 总费用\s+\$1\.00/);
+    for (const label of ["输入", "输出", "缓存写入", "缓存读取"]) {
+      assert.match(output, new RegExp(label + "\\s+未知（1 条）"));
+    }
+    assert.match(output, /Token 缺失不等于零/);
+  }
+});
+
+test("token count completeness is per metric and excludes locally rejected records", async t => {
+  const csv = ledgerCsv(
+    {cost_usd: "1.25", input_tokens: "10", output_tokens: "0", cache_write_tokens: "", cache_read_tokens: "3"},
+    {cost_usd: "0.25", input_tokens: "", output_tokens: "0", cache_write_tokens: "", cache_read_tokens: "4"},
+    {cost_usd: "99", input_tokens: "", output_tokens: "", cache_write_tokens: "", cache_read_tokens: "", rejected: "true"},
+  );
+  for (const format of ["console", "html"]) {
+    const result = await run(t, csv, {format});
+    assert.equal(result.status, 0, result.stderr);
+    const output = receiptText(result, format);
+    assert.match(output, /API 总费用\s+\$1\.50/);
+    assert.match(output, /请求数\s+2/);
+    assert.match(output, /输入\s+已报告 10（1 条未知）/);
+    assert.match(output, /输出\s+0\b/);
+    assert.match(output, /缓存写入\s+未知（2 条）/);
+    assert.match(output, /缓存读取\s+7\b/);
+    assert.match(output, /本地拒绝\s+1/);
+    assert.match(output, /Token 缺失不等于零/);
+  }
+});
+
+test("observed zero with a missing count remains an incomplete subtotal", async t => {
+  const csv = ledgerCsv(
+    {cost_usd: "0", input_tokens: "0", output_tokens: "0"},
+    {cost_usd: "", input_tokens: "", output_tokens: "0"},
+  );
+  for (const format of ["console", "html"]) {
+    const result = await run(t, csv, {format});
+    assert.equal(result.status, 0, result.stderr);
+    const output = receiptText(result, format);
+    assert.match(output, /API 已计价小计\s+\$0\.00/);
+    assert.match(output, /未计价记录\s+1/);
+    assert.match(output, /输入\s+已报告 0（1 条未知）/);
+    assert.match(output, /输出\s+0\b/);
+    assert.match(output, /Token 缺失不等于零/);
+  }
+});

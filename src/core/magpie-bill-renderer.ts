@@ -5,7 +5,7 @@
  * receipts, so MiaoMiaoJiRenderer can screenshot and print it unchanged.
  */
 
-import type { MagpieBill, MagpieModelUsage, MagpieSource, MagpieSourceUsage } from "./magpie-usage.js";
+import type { MagpieBill, MagpieModelUsage, MagpieSource, MagpieSourceUsage, MagpieTokenMetric } from "./magpie-usage.js";
 
 const SPAN_LABEL: Record<MagpieBill["span"], string> = {
   today: "今日",
@@ -73,13 +73,26 @@ export const formatCompact = (value: number): string => {
 
 const formatCount = (value: number): string => value.toLocaleString("en-US");
 
+const DISPLAYED_TOKEN_METRICS = [
+  ["输入", "inputTokens"], ["输出", "outputTokens"],
+  ["缓存写入", "cacheWriteTokens"], ["缓存读取", "cacheReadTokens"],
+] as const satisfies readonly (readonly [string, MagpieTokenMetric])[];
+const TOKEN_UNKNOWN_NOTICE = "Token 缺失不等于零；已报告数值仅为可见记录小计。";
+const hasUnknownTokenCounts = (bill: MagpieBill): boolean =>
+  DISPLAYED_TOKEN_METRICS.some(([, metric]) => bill.tokenUnknownRows[metric] > 0);
+const tokenAmount = (bill: MagpieBill, metric: MagpieTokenMetric): string => {
+  const unknown = bill.tokenUnknownRows[metric];
+  if (!unknown) return formatCompact(bill[metric]);
+  // Every included row is either priced or unpriced; rejected rows are absent.
+  const count = bill.pricedRows + bill.unpricedCalls;
+  return unknown === count ? `未知（${formatCount(unknown)} 条）`
+    : `已报告 ${formatCompact(bill[metric])}（${formatCount(unknown)} 条未知）`;
+};
+
 const accountingStats = (bill: MagpieBill): [string, string][] => {
   const rows: [string, string][] = [
     ["请求数", formatCount(bill.totalCalls)],
-    ["输入", formatCompact(bill.inputTokens)],
-    ["输出", formatCompact(bill.outputTokens)],
-    ["缓存写入", formatCompact(bill.cacheWriteTokens)],
-    ["缓存读取", formatCompact(bill.cacheReadTokens)],
+    ...DISPLAYED_TOKEN_METRICS.map(([label, metric]): [string, string] => [label, tokenAmount(bill, metric)]),
   ];
   for (const [label, count] of [
     ["失败请求", bill.failedCalls],
@@ -205,7 +218,7 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
       margin: 0 5px;
       transform: translateY(-4px);
     }
-    .kv .v { white-space: nowrap; }
+    .kv .v { min-width: 0; overflow-wrap: anywhere; text-align: right; }
     .section-title {
       display: flex;
       justify-content: space-between;
@@ -287,6 +300,7 @@ export function renderMagpieBillHtml(bill: MagpieBill, icon?: Buffer): string {
     <div class="separator"></div>
 
     ${accountingStats(bill).map(([label, value]) => statRow(label, value)).join("\n    ")}
+    ${hasUnknownTokenCounts(bill) ? '<div class="accounting-note">' + escapeHtml(TOKEN_UNKNOWN_NOTICE) + '</div>' : ""}
     ${bill.legacyOutcomeColumns ? '<div class="accounting-note">' + escapeHtml(LEGACY_NOTICE) + '</div>' : ""}
     ${bill.creditedRows > 0 ? '<div class="accounting-note">积分按各自套餐计量，不折算 USD。</div>' : ""}
 
@@ -327,6 +341,7 @@ export function renderMagpieBillText(bill: MagpieBill): string {
   lines.push(`${totalLabel(bill)}  ${formatMagpieAmount(bill.totalCostUsd, bill.pricedRows, bill.unpricedCalls)}`);
   lines.push("按 Magpie 导出的 USD 金额估算 · 非发票");
   for (const [label, value] of accountingStats(bill)) lines.push(`${label}    ${value}`);
+  if (hasUnknownTokenCounts(bill)) lines.push(TOKEN_UNKNOWN_NOTICE);
   if (bill.legacyOutcomeColumns) lines.push(LEGACY_NOTICE);
   if (bill.creditedRows > 0) lines.push("积分按各自套餐计量，不折算 USD。");
   lines.push("");

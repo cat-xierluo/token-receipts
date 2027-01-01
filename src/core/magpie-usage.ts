@@ -52,6 +52,16 @@ export interface MagpieSourceUsage extends UsageAccumulator {
   handedOnAttempts: number;
 }
 
+const TOKEN_COUNT_COLUMNS = {
+  inputTokens: "input_tokens",
+  outputTokens: "output_tokens",
+  cacheWriteTokens: "cache_write_tokens",
+  cacheReadTokens: "cache_read_tokens",
+  reasoningTokens: "reasoning_tokens",
+} as const;
+export type MagpieTokenMetric = keyof typeof TOKEN_COUNT_COLUMNS;
+type TokenUnknownRows = Record<MagpieTokenMetric, number>;
+
 export interface MagpieBill {
   span: MagpieSpan;
   from: string | null;
@@ -62,6 +72,8 @@ export interface MagpieBill {
   cacheWriteTokens: number;
   cacheReadTokens: number;
   reasoningTokens: number;
+  // Counts are observed subtotals when their respective CSV cells are missing.
+  tokenUnknownRows: TokenUnknownRows;
   totalCostUsd: number;
   totalCredits: number;
   unpricedCalls: number; // rows without a USD amount, not necessarily final requests
@@ -308,6 +320,10 @@ const finalizeAgent = (
 export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
   return new Promise<MagpieBill>((resolve, reject) => {
     const totals = emptyAccumulator();
+    const tokenUnknownRows: TokenUnknownRows = {
+      inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, reasoningTokens: 0,
+    };
+
     const agents = new Map<string | null, UsageAccumulator>();
     const modelsByAgent = new Map<string | null, Map<string, MagpieModelUsage>>();
     const sourceBuckets = new Map<MagpieSource, MagpieSourceUsage>();
@@ -430,6 +446,14 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
           unknownOutcomeCalls = checkedSum(unknownOutcomeCalls, 1, true);
         }
         addRow(totals, parsed.usage);
+        // A blank or missing count is not an explicit numeric zero. Keep the
+        // existing observed subtotal, but record unmeasured rows independently.
+        for (const metric of Object.keys(TOKEN_COUNT_COLUMNS) as MagpieTokenMetric[]) {
+          if (!row[TOKEN_COUNT_COLUMNS[metric]]?.trim()) {
+            tokenUnknownRows[metric] = checkedSum(tokenUnknownRows[metric], 1, true);
+          }
+        }
+
 
         const source = sourceOf(row.source);
         const bucket = sourceBuckets.get(source) ?? {
@@ -507,6 +531,7 @@ export async function fetchMagpieBill(span: MagpieSpan): Promise<MagpieBill> {
         cacheWriteTokens: totals.cacheWriteTokens,
         cacheReadTokens: totals.cacheReadTokens,
         reasoningTokens: totals.reasoningTokens,
+        tokenUnknownRows,
         totalCostUsd: totals.costUsd,
         totalCredits: totals.credits,
         unpricedCalls: totals.unpricedRows,
