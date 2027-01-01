@@ -3,11 +3,17 @@
 import { readFile } from "node:fs/promises";
 
 export type Provider = "claude" | "codex";
+export interface CacheCreationByTtl {
+  fiveMinute: number;
+  oneHour: number;
+  unknown: number; // writes whose duration was not recorded
+}
 export interface UsageVector {
   input: number; // uncached input
   output: number; // includes reasoning, where reported as an output subset
   cacheRead: number;
-  cacheCreation: number;
+  cacheCreation: number; // total writes, including the TTL subsets below
+  cacheCreationByTtl?: CacheCreationByTtl;
   reasoning: number;
 }
 export interface Evidence {
@@ -53,25 +59,50 @@ function add(a: number, b: number): number {
 export function totalTokens(v: UsageVector): number {
   return [v.input, v.output, v.cacheRead, v.cacheCreation].reduce(add, 0);
 }
+export function cacheCreationBuckets(v: UsageVector): CacheCreationByTtl {
+  return v.cacheCreationByTtl ?? { fiveMinute: 0, oneHour: 0, unknown: v.cacheCreation };
+}
 function validVector(v: UsageVector): boolean {
   if (!fields.every((f) => count(v[f])) || v.reasoning > v.output) return false;
-  try { totalTokens(v); } catch { return false; }
+  const { fiveMinute, oneHour, unknown } = cacheCreationBuckets(v);
+  if (![fiveMinute, oneHour, unknown].every(count)) return false;
+  try {
+    totalTokens(v);
+    if (add(add(fiveMinute, oneHour), unknown) !== v.cacheCreation) return false;
+  } catch { return false; }
   return true;
 }
 function equal(a: UsageVector, b: UsageVector): boolean {
-  return fields.every((f) => a[f] === b[f]);
+  const ac = cacheCreationBuckets(a), bc = cacheCreationBuckets(b);
+  return fields.every((f) => a[f] === b[f]) && ac.fiveMinute === bc.fiveMinute &&
+    ac.oneHour === bc.oneHour && ac.unknown === bc.unknown;
 }
 function difference(a: UsageVector, b: UsageVector): UsageVector | undefined {
   const v = Object.fromEntries(fields.map((f) => [f, a[f] - b[f]])) as unknown as UsageVector;
   return validVector(v) ? v : undefined;
 }
-function claudeVector(raw: unknown): UsageVector | undefined {
+function claudeVector(raw: unknown): UsageVector | "invalid-cache-creation-breakdown" | undefined {
   const r = object(raw);
   if (!r || !count(r.input_tokens) || !count(r.output_tokens)) return undefined;
   const read = r.cache_read_input_tokens === undefined ? 0 : r.cache_read_input_tokens;
   const creation = r.cache_creation_input_tokens === undefined ? 0 : r.cache_creation_input_tokens;
-  if (!count(read) || !count(creation)) return undefined;
-  const v = { input: r.input_tokens, output: r.output_tokens, cacheRead: read, cacheCreation: creation, reasoning: 0 };
+  if (!count(read)) return undefined;
+  if (!count(creation)) return r.cache_creation === undefined ? undefined : "invalid-cache-creation-breakdown";
+  const v: UsageVector = { input: r.input_tokens, output: r.output_tokens, cacheRead: read, cacheCreation: creation, reasoning: 0 };
+  // Anthropic reports a total and two duration subsets. Never add the
+  // subsets to the total, infer a missing bucket, or assume a default TTL.
+  if (r.cache_creation !== undefined) {
+    const buckets = object(r.cache_creation);
+    if (!count(r.cache_creation_input_tokens) || !buckets || Object.keys(buckets).length !== 2 ||
+        !count(buckets.ephemeral_5m_input_tokens) || !count(buckets.ephemeral_1h_input_tokens))
+      return "invalid-cache-creation-breakdown";
+    const fiveMinute = buckets.ephemeral_5m_input_tokens, oneHour = buckets.ephemeral_1h_input_tokens;
+    try { if (add(fiveMinute, oneHour) !== creation) return "invalid-cache-creation-breakdown"; }
+    catch { return "invalid-cache-creation-breakdown"; }
+    if (creation > 0) v.cacheCreationByTtl = { fiveMinute, oneHour, unknown: 0 };
+  } else if (creation > 0) {
+    v.cacheCreationByTtl = cacheCreationBuckets(v);
+  }
   return validVector(v) ? v : undefined;
 }
 function codexVector(raw: unknown): UsageVector | undefined {
@@ -113,7 +144,7 @@ function parseRows(text: string): ParsedRow[] {
 }
 function extractClaude(rows: ParsedRow[], sourceId: string): ExtractedUsage {
   const events: UsageEvent[] = [], unresolved: UnresolvedUsage[] = [];
-  type Snapshot = { evidence: Evidence; model?: string; time?: number; usage?: UsageVector; missingUsage: boolean };
+  type Snapshot = { evidence: Evidence; model?: string; time?: number; usage?: UsageVector; missingUsage: boolean; invalidCacheBreakdown: boolean };
   const byMessage = new Map<string, Snapshot[]>();
   for (const { line, row } of rows) {
     const base: Evidence = { provider: "claude", sourceId, line };
@@ -124,7 +155,9 @@ function extractClaude(rows: ParsedRow[], sourceId: string): ExtractedUsage {
     const evidence: Evidence = { ...base, sessionId: identifier(row.sessionId),
       messageId: identifier(message?.id), requestId: identifier(row.requestId) };
     const missingUsage = message?.usage === undefined || message.usage === null;
-    const usage = claudeVector(message?.usage);
+    const parsed = claudeVector(message?.usage);
+    const invalidCacheBreakdown = parsed === "invalid-cache-creation-breakdown";
+    const usage = invalidCacheBreakdown ? undefined : parsed;
     if (!evidence.messageId || !evidence.requestId) {
       unresolved.push({ evidence, reason: missingUsage ? "missing-assistant-usage" : "missing-message-identity", usage });
       continue;
@@ -134,7 +167,7 @@ function extractClaude(rows: ParsedRow[], sourceId: string): ExtractedUsage {
     // treating it as a distinct identity would count one message twice.
     const key = JSON.stringify([evidence.messageId, evidence.requestId]);
     const g = byMessage.get(key) ?? [];
-    g.push({ evidence, model: identifier(message?.model), time: instant(row.timestamp), usage, missingUsage });
+    g.push({ evidence, model: identifier(message?.model), time: instant(row.timestamp), usage, missingUsage, invalidCacheBreakdown });
     byMessage.set(key, g);
   }
   for (const group of byMessage.values()) {
@@ -154,6 +187,8 @@ function extractClaude(rows: ParsedRow[], sourceId: string): ExtractedUsage {
       const { evidence, model, time, usage } = first;
       if (snapshots.some((s) => s.missingUsage)) {
         unresolved.push({ evidence, reason: "missing-assistant-usage" });
+      } else if (snapshots.some((s) => s.invalidCacheBreakdown)) {
+        unresolved.push({ evidence, reason: "invalid-cache-creation-breakdown" });
       } else if (!usage || !snapshots.every((s) => s.model === model && s.time === time && s.usage !== undefined && equal(s.usage, usage))) {
         unresolved.push({ evidence, reason: "ambiguous-message-snapshots" });
       } else if (!model || time === undefined) {
@@ -353,6 +388,11 @@ function periodValid(period: string): boolean {
 }
 function sumVector(a: UsageVector, b: UsageVector): UsageVector {
   const v = Object.fromEntries(fields.map((f) => [f, add(a[f], b[f])])) as unknown as UsageVector;
+  if (v.cacheCreation > 0) {
+    const ac = cacheCreationBuckets(a), bc = cacheCreationBuckets(b);
+    v.cacheCreationByTtl = { fiveMinute: add(ac.fiveMinute, bc.fiveMinute),
+      oneHour: add(ac.oneHour, bc.oneHour), unknown: add(ac.unknown, bc.unknown) };
+  }
   if (!validVector(v)) throw new RangeError("invalid summed usage vector");
   return v;
 }

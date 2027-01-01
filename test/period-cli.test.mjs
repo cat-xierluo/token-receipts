@@ -102,3 +102,123 @@ test("compiled CLI rejects invalid calendar, zone, roots, limits and output",asy
     ["2026-12","Asia/Shanghai",roots,"bt",[]]
   ]) await run(home,period,zone,rs,format,more,1);
 });
+
+const cacheTokens = (fiveMinute, oneHour) => ({
+  input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: fiveMinute + oneHour,
+  cache_creation: { ephemeral_5m_input_tokens: fiveMinute, ephemeral_1h_input_tokens: oneHour },
+});
+test("Claude cache write TTL buckets are attributed, priced once and deduplicated across explicit roots", async t => {
+  const {dir, home} = await sandbox(t), a = join(dir,"a"), b = join(dir,"b");
+  const mixed = claude("mixed",before,1,"claude-sonnet-4-6",cacheTokens(400000,600000));
+  const rows = [mixed, mixed, claude("mixed",after,2,"claude-sonnet-4-6",cacheTokens(500000,0))];
+  await fixture(a,"active.jsonl",rows);
+  await fixture(b,"archive.jsonl",rows);
+  const roots = ["claude="+a,"claude="+b];
+  for (const [period, zone, amount, fiveMinute, oneHour, total] of [
+    ["2026-12-31","Asia/Shanghai","5.1",400000,600000,1000000],
+    ["2026-12","Asia/Shanghai","5.1",400000,600000,1000000],
+    ["2027-01-01","Asia/Shanghai","1.875",500000,0,500000],
+    ["2027-01","Asia/Shanghai","1.875",500000,0,500000],
+    ["2026-12-31","America/Los_Angeles","6.975",900000,600000,1500000],
+  ]) {
+    const r = await run(home,period,zone,roots);
+    assert.equal(r.complete,true);
+    assert.deepEqual(r.pricedSubtotals,[{currency:"USD",amount}]);
+    assert.equal(r.attributedTokens,total);
+    assert.deepEqual(r.attributedUsage.cacheCreationByTtl,{fiveMinute,oneHour,unknown:0});
+    assert.deepEqual(r.pricedModels[0].usage.cacheCreationByTtl,r.attributedUsage.cacheCreationByTtl);
+    assert.equal(r.pricedModels[0].ratesPerMillion.cacheCreation5m,3.75);
+    assert.equal(r.pricedModels[0].ratesPerMillion.cacheCreation1h,6);
+    assert.equal(r.coverage.exactDuplicateSources,1);
+  }
+});
+
+test("legacy unsplit Claude writes stay attributed but unpriced, even mixed with verified TTL buckets", async t => {
+  const {dir, home} = await sandbox(t), a = join(dir,"a");
+  await fixture(a,"writes.jsonl",[
+    claude("known",before,1,"claude-sonnet-4-6",cacheTokens(4,6)),
+    claude("legacy",before,1,"claude-sonnet-4-6",{input_tokens:0,output_tokens:0,cache_creation_input_tokens:5}),
+  ]);
+  const roots = ["claude="+a];
+  const r = await run(home,"2026-12","Asia/Shanghai",roots,"json",[],2);
+  assert.equal(r.complete,false);
+  assert.equal(r.attributedTokens,15);
+  assert.equal(r.attributedUsage.cacheCreation,15);
+  assert.deepEqual(r.attributedUsage.cacheCreationByTtl,{fiveMinute:4,oneHour:6,unknown:5});
+  assert.equal(r.pendingEvidence.total,0);
+  assert.deepEqual(r.pricedSubtotals,[]);
+  assert.equal(r.unpricedModels[0].reason,"unavailable-cache-ttl");
+  assert.ok(!Object.hasOwn(r.unpricedModels[0],"amount"));
+  const text = await run(home,"2026-12","Asia/Shanghai",roots,"console",[],2);
+  const html = await run(home,"2026-12","Asia/Shanghai",roots,"html",[],2);
+  for (const output of [text,html]) {
+    assert.match(output,/unavailable-cache-ttl/);
+    assert.match(output,/5m 4; 1h 6; unknown 5/);
+  }
+});
+
+test("malformed, absent-total and conflicting TTL evidence cannot become a priced amount", async t => {
+  const {dir, home} = await sandbox(t), a = join(dir,"a");
+  const split = cacheTokens(4,6);
+  const missingTotal = structuredClone(split); delete missingTotal.cache_creation_input_tokens;
+  const bad = [
+    {...split,cache_creation_input_tokens:11},
+    {...split,cache_creation_input_tokens:null},
+    {...split,cache_creation:{ephemeral_5m_input_tokens:4}},
+    {...split,cache_creation:{ephemeral_5m_input_tokens:-1,ephemeral_1h_input_tokens:11}},
+    {...split,cache_creation:{ephemeral_5m_input_tokens:"4",ephemeral_1h_input_tokens:6}},
+    {...split,cache_creation:null},
+    missingTotal,
+    {...split,cache_creation:{...split.cache_creation,ephemeral_2h_input_tokens:1}},
+    {...split,cache_creation:{ephemeral_5m_input_tokens:Number.MAX_SAFE_INTEGER,ephemeral_1h_input_tokens:1}},
+  ];
+  const duplicate = claude("conflict",before,1,"claude-sonnet-4-6",split);
+  const legacy = claude("mixed-conflict",before,1,"claude-sonnet-4-6",split);
+  await fixture(a,"bad.jsonl",[
+    ...bad.map((usage, i) => claude("bad"+i,before,1,"claude-sonnet-4-6",usage)),
+    duplicate,claude("conflict",before,1,"claude-sonnet-4-6",cacheTokens(6,4)),
+    legacy,claude("mixed-conflict",before,1,"claude-sonnet-4-6",{input_tokens:0,output_tokens:0,cache_creation_input_tokens:10}),
+  ]);
+  const r = await run(home,"2026-12","Asia/Shanghai",["claude="+a],"json",[],2);
+  assert.equal(r.attributedTokens,0);
+  assert.deepEqual(r.pricedSubtotals,[]);
+  assert.deepEqual(r.pendingEvidence,{total:11,reasons:[
+    {reason:"ambiguous-message-snapshots",count:2},
+    {reason:"invalid-cache-creation-breakdown",count:9},
+  ]});
+});
+
+test("verified TTL prices apply only to Claude models, not third-party names", async t => {
+  const {dir, home} = await sandbox(t), a = join(dir,"a");
+  await fixture(a,"other.jsonl",[
+    claude("nonclaude",before,1,"MiniMax-M2",cacheTokens(10,0)),
+    claude("legacy-other",before,1,"MiniMax-M2.7",{input_tokens:0,output_tokens:0,cache_creation_input_tokens:1}),
+    claude("zero",before,1,"claude-sonnet-4-6",cacheTokens(0,0)),
+  ]);
+  const r = await run(home,"2026-12","Asia/Shanghai",["claude="+a],"json",[],2);
+  assert.equal(r.complete,false);
+  assert.equal(r.attributedTokens,11);
+  assert.equal(r.pricedModels[0].amount,"0");
+  assert.deepEqual(r.pricedSubtotals,[{currency:"USD",amount:"0"}]);
+  assert.equal(r.unpricedModels.length,2);
+  assert.ok(r.unpricedModels.every(m=>m.reason==="unavailable-cache-ttl-rate"));
+});
+
+
+test("TTL subsets do not replace ordinary input, output or cache read charges", async t => {
+  const {dir, home} = await sandbox(t), a = join(dir,"a");
+  await fixture(a,"all.jsonl",[
+    claude("all",before,1,"claude-sonnet-4-6",{
+      ...cacheTokens(400000,600000),input_tokens:1000,output_tokens:2000,cache_read_input_tokens:3000,
+    }),
+    claude("all",before,2,"claude-sonnet-4-6",cacheTokens(0,100000)),
+  ]);
+  const r = await run(home,"2026-12","Asia/Shanghai",["claude="+a]);
+  assert.equal(r.complete,true);
+  assert.equal(r.attributedTokens,1106000);
+  assert.deepEqual(r.pricedSubtotals,[{currency:"USD",amount:"5.7339"}]);
+  assert.deepEqual(r.attributedUsage,{
+    input:1000,output:2000,cacheRead:3000,cacheCreation:1100000,reasoning:0,
+    cacheCreationByTtl:{fiveMinute:400000,oneHour:700000,unknown:0},
+  });
+});
